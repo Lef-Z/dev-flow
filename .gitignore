@@ -1,0 +1,15 @@
+# Local environment
+.env
+config.yaml
+
+# Python
+__pycache__/
+.venv/
+
+# Runtime data
+tmp/
+
+# Editor / OS
+.idea/
+.vscode/
+.opencode/
