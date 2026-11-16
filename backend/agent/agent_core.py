@@ -7,6 +7,7 @@ from langchain_openai import ChatOpenAI
 
 from llm.cannbot import get_llm
 from tools.base_tools import base_tools
+from tools.tool_executor import execute_tool
 
 
 tools = base_tools
@@ -64,15 +65,8 @@ def run_agent(user_message, provider="cannbot", max_iterations=5):
             print(f"   - 工具名称: {tool_name}")
             print(f"   - 参数内容: {tool_args}")
 
-            # 从映射字典中安全获取工具
-            selected_tool = tool_map.get(tool_name)
-
-            if selected_tool:
-                # 直接将大模型解析出的字典参数传给工具进行调用
-                # LangChain 的 tool.invoke() 会自动将字典解包并匹配对应的形参
-                tool_result = selected_tool.invoke(tool_args)
-            else:
-                tool_result = f"Error: Tool {tool_name} not found."
+            # 工具执行
+            tool_result = execute_tool(tool_name, tool_args, tool_map)
 
             # 将结果包装进 ToolMessage 并回传
             messages.append(ToolMessage(
