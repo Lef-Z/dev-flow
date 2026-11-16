@@ -1,34 +1,15 @@
 import os
-import subprocess
 
-from llm.cannbot import get_llm
 from dotenv import load_dotenv
 # from langchain_core.globals import set_debug
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
-from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
-# 定义工具
-@tool
-def execute_bash(command: str):
-    """Execute a bash command"""
-    result = subprocess.run(command, shell=True, capture_output=True, text=True)
-    return result.stdout + result.stderr
+from llm.cannbot import get_llm
+from tools.base_tools import base_tools
 
-@tool
-def read_file(path: str):
-    """Read a file"""
-    with open(path, "r") as f:
-        return f.read()
 
-@tool
-def write_file(path: str, content: str):
-    """Write to a file"""
-    with open(path, "w") as f:
-        f.write(content)
-    return f"Wrote to {path}"
-
-tools = [execute_bash, read_file, write_file]
+tools = base_tools
 tool_map = {tool.name: tool for tool in tools}
 
 # set_debug(True) # 开启debug
