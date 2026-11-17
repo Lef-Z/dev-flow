@@ -21,7 +21,7 @@ DANGEROUS_PATTERNS = [
 ]
 
 
-def is_dangerous(command):
+def _is_dangerous(command):
     for pattern in DANGEROUS_PATTERNS:
         if re.search(pattern, command):
             return True, pattern
@@ -31,7 +31,7 @@ def is_dangerous(command):
 # --- 防线 2: 用户确认 ---
 
 
-def ask_user_confirmation(tool_name, args):
+def _ask_user_confirmation(tool_name, args):
     if AUTO_APPROVE:
         return True
     print(f"\n┌─ 确认执行 ─────────────────────────────")
@@ -54,7 +54,7 @@ def ask_user_confirmation(tool_name, args):
 MAX_OUTPUT_LENGTH = 5000
 
 
-def truncate_output(text):
+def _truncate_output(text):
     if len(text) <= MAX_OUTPUT_LENGTH:
         return text
     half = MAX_OUTPUT_LENGTH // 2
@@ -68,20 +68,20 @@ def truncate_output(text):
 
 def hook_blacklist(tool_name, args):
     if tool_name == "bash":
-        dangerous, pattern = is_dangerous(args.get("command", ""))
+        dangerous, pattern = _is_dangerous(args.get("command", ""))
         if dangerous:
             return True, f"🚫 命令被拦截（匹配: {pattern}）"
     return False, None
 
 
 def hook_confirm(tool_name, args):
-    if not ask_user_confirmation(tool_name, args):
+    if not _ask_user_confirmation(tool_name, args):
         return True, "用户跳过了此操作。"
     return False, None
 
 
 def hook_truncate(tool_name, result):
-    return truncate_output(result)
+    return _truncate_output(result)
 
 
 before_hooks = [hook_blacklist, hook_confirm]

@@ -13,7 +13,7 @@ BASE    = "https://cannbot.hicann.cn/gateway/compatible-mode/v1"
 APP     = "https://cannbot.hicann.cn/cannbot"
 
 # ── 首次登录：OAuth + SSE ──────────────────────────────────────
-def listen_sse(state, timeout=600):
+def _listen_sse(state, timeout=600):
     conn = http.client.HTTPSConnection("cannbot.hicann.cn", timeout=timeout)
     conn.request(
         "GET", f"/cannbot/api/oauth/sse/connect?state={state}",
@@ -50,7 +50,7 @@ def listen_sse(state, timeout=600):
     raise TimeoutError("等待授权超时")
 
 
-def oauth_login(ide_type="codearts"):
+def _oauth_login(ide_type="codearts"):
     req = urllib.request.Request(f"{APP}/api/oauth/authorize?ideType={ide_type}")
     with urllib.request.urlopen(req, timeout=10) as r:
         j = json.loads(r.read().decode("utf-8"))
@@ -59,13 +59,13 @@ def oauth_login(ide_type="codearts"):
     print("请在浏览器中用 GitCode 完成授权：\n", authorize_url)
     webbrowser.open(authorize_url)          # 打不开就手动复制上面的 URL
 
-    tok = listen_sse(state)                 # 阻塞等待，授权成功后自动返回
+    tok = _listen_sse(state)                 # 阻塞等待，授权成功后自动返回
     print("登录成功，accessToken 长度 =", len(tok["accessToken"]))
     return tok["accessToken"], tok["refreshToken"]
 
 
 # ── 后续刷新：只用 refreshToken，彻底脱离 VS Code ──────────────
-def refresh_jwt(refresh_token):
+def _refresh_jwt(refresh_token):
     body = json.dumps({
         "refreshToken": refresh_token,
         "ideType": "codearts",
@@ -88,7 +88,7 @@ def refresh_jwt(refresh_token):
 
 
 # ── 顺带拿 VK（调大模型需要）──────────────────────────────────
-def get_vk(access_token):
+def _get_vk(access_token):
     req = urllib.request.Request(
         f"{APP}/api/ai-keys/vk/my",
         headers={"Authorization": f"Bearer {access_token}"},
@@ -120,11 +120,11 @@ def get_llm(temperature=0.3, max_tokens=1000):
     if any(not x for x in (access_token, vk, allow_models)):
         refresh_token = config.get("cannbot").get("refresh_token")
         if not refresh_token:
-            access_token, refresh_token = oauth_login()        # 首次：走浏览器授权
+            access_token, refresh_token = _oauth_login()        # 首次：走浏览器授权
         else:
-            access_token, refresh_token = refresh_jwt(refresh_token)        # 以后：直接刷新
+            access_token, refresh_token = _refresh_jwt(refresh_token)        # 以后：直接刷新
 
-        vk, allow_models = get_vk(access_token)
+        vk, allow_models = _get_vk(access_token)
 
         # 新值写回配置文件
         config["cannbot"]["access_token"]   = access_token
