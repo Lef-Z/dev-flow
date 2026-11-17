@@ -1,11 +1,9 @@
-import os
+# Agent核心运行文件，当需要debug时给set_debug()解开注释
 
-from dotenv import load_dotenv
 # from langchain_core.globals import set_debug
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
-from langchain_openai import ChatOpenAI
+from langchain_core.messages import ToolMessage
 
-from llm.cannbot import get_llm
+from llm import BaseLLM, CANNBOT
 from tools.base_tools import base_tools
 from tools.tool_executor import execute_tool
 
@@ -17,32 +15,19 @@ tool_map = {tool.name: tool for tool in tools}
 
 
 def run_agent(user_message, provider="cannbot", max_iterations=5):
+    system_message = "You are a helpful assistant. Be concise."
+
+    # 选取provider
     if provider == "cannbot":
-        llm = get_llm()
+        llm : BaseLLM = CANNBOT()
     else:
-        load_dotenv() # 加载 .env 文件中的环境变量
+        llm : BaseLLM = BaseLLM()
 
-        if not os.getenv("OPENAI_API_KEY"):
-            raise RuntimeError("缺少OPENAI_API_KEY")
+    # 绑定tools
+    llm_with_tools = llm.get_llm().bind_tools(tools)
 
-        if not os.getenv("OPENAI_BASE_URL"):
-            raise RuntimeError("缺少OPENAI_BASE_URL")
-
-        # 初始化 ChatOpenAI
-        llm = ChatOpenAI(
-            model="saiyan-max",
-            use_responses_api=True,             # 显式启用 Responses 接口
-            output_version="responses/v1",      # 指定使用新版响应数据结构解析
-            temperature=0.3,           # 生成温度
-            max_tokens=1000            # 最大输出 token 数
-        )
-
-    llm_with_tools = llm.bind_tools(tools)
-
-    messages = [
-        SystemMessage(content="You are a helpful assistant. Be concise."),
-        HumanMessage(content=user_message),
-    ]
+    # 初始化message
+    messages = llm.get_default_message(system_message, user_message)
 
     """运行 Agent，直到模型直接回答，或达到最大循环次数。"""
     # 每轮只有两种结果：模型直接回答，或要求执行一个/多个工具。
