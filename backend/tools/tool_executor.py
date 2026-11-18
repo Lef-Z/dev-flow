@@ -91,7 +91,7 @@ before_hooks = [hook_blacklist, hook_confirm]
 after_hooks = [hook_truncate]
 
 
-def execute_tool(tool_name : str, args : dict[str, Any], tool_map : dict[str, StructuredTool]) -> str:
+def execute_tool(tool_name: str, args: dict[str, Any], tool_map: dict[str, StructuredTool]) -> str:
     """通用工具执行: before hooks → 执行 → after hooks"""
     # before hook 可以在副作用发生前阻止调用，例如危险命令或用户拒绝。
     for hook in before_hooks:

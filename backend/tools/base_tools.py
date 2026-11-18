@@ -6,7 +6,7 @@ import subprocess
 from langchain_core.tools import tool, StructuredTool
 
 @tool
-def read(path : str, offset : int | None = None, limit : int | None = None) -> str:
+def read(path: str, offset: int | None = None, limit: int | None = None) -> str:
     """Read file with line numbers"""
     try:
         with open(path, "r") as f:
@@ -20,7 +20,7 @@ def read(path : str, offset : int | None = None, limit : int | None = None) -> s
         return f"Error: {str(e)}"
 
 @tool
-def write(path : str, content : str) -> str:
+def write(path: str, content: str) -> str:
     """Write content to file"""
     try:
         os.makedirs(
@@ -33,7 +33,7 @@ def write(path : str, content : str) -> str:
         return f"Error: {str(e)}"
 
 @tool
-def edit(path : str, old_string : str, new_string : str) -> str:
+def edit(path: str, old_string: str, new_string: str) -> str:
     """Replace a unique string in file"""
     try:
         with open(path, "r") as f:
@@ -47,7 +47,7 @@ def edit(path : str, old_string : str, new_string : str) -> str:
         return f"Error: {str(e)}"
 
 @tool
-def grep(pattern : str, path : str = ".") -> str:
+def grep(pattern: str, path: str = ".") -> str:
     """Search files for pattern"""
     try:
         result = subprocess.run(
@@ -62,7 +62,7 @@ def grep(pattern : str, path : str = ".") -> str:
         return f"Error: {str(e)}"
 
 @tool
-def glob(pattern : str) -> str:
+def glob(pattern: str) -> str:
     """Find files by pattern"""
     try:
         files = sorted(
@@ -75,7 +75,7 @@ def glob(pattern : str) -> str:
         return f"Error: {str(e)}"
 
 @tool
-def bash(command : str) -> str:
+def bash(command: str) -> str:
     """Run shell command"""
     try:
         result = subprocess.run(
@@ -87,4 +87,4 @@ def bash(command : str) -> str:
     except Exception as e:
         return f"Error: {str(e)}"
 
-base_tools : list[StructuredTool] = [read, write, edit, grep, glob, bash]
+base_tools: list[StructuredTool] = [read, write, edit, grep, glob, bash]

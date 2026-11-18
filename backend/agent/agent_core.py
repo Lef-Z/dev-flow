@@ -9,7 +9,7 @@ from tools.base_tools import base_tools
 from tools.tool_executor import execute_tool
 
 
-tools : list[StructuredTool] = base_tools
+tools: list[StructuredTool] = base_tools
 tool_map = {tool.name: tool for tool in tools}
 
 # set_debug(True) # 开启debug
@@ -25,7 +25,7 @@ def _collect_stream(stream):
     - 参数可能分成 '{"comma' + 'nd": "ls"}' 两个 chunk
     """
     content = ""
-    gathered_chunk : AIMessageChunk | None = None
+    gathered_chunk: AIMessageChunk | None = None
     first_chunk = True
 
     for chunk in stream:
@@ -47,14 +47,14 @@ def _collect_stream(stream):
     return gathered_chunk
 
 
-def run_agent(user_message : str, provider : str = "cannbot", max_iterations : int = 5) -> None:
+def run_agent(user_message: str, provider: str = "cannbot", max_iterations: int = 5) -> None:
     system_message = "You are a helpful assistant. Be concise."
 
     # 选取provider
     if provider == "cannbot":
-        llm : BaseLLM = CANNBOT()
+        llm: BaseLLM = CANNBOT()
     else:
-        llm : BaseLLM = BaseLLM()
+        llm: BaseLLM = BaseLLM()
 
     # 绑定tools
     llm_with_tools = llm.get_llm().bind_tools(tools)
