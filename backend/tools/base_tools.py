@@ -3,10 +3,10 @@ import glob as glob_module
 import os
 import subprocess
 
-from langchain_core.tools import tool
+from langchain_core.tools import tool, StructuredTool
 
 @tool
-def read(path, offset=None, limit=None):
+def read(path : str, offset : int | None = None, limit : int | None = None) -> str:
     """Read file with line numbers"""
     try:
         with open(path, "r") as f:
@@ -20,7 +20,7 @@ def read(path, offset=None, limit=None):
         return f"Error: {str(e)}"
 
 @tool
-def write(path, content):
+def write(path : str, content : str) -> str:
     """Write content to file"""
     try:
         os.makedirs(
@@ -33,7 +33,7 @@ def write(path, content):
         return f"Error: {str(e)}"
 
 @tool
-def edit(path, old_string, new_string):
+def edit(path : str, old_string : str, new_string : str) -> str:
     """Replace a unique string in file"""
     try:
         with open(path, "r") as f:
@@ -47,7 +47,7 @@ def edit(path, old_string, new_string):
         return f"Error: {str(e)}"
 
 @tool
-def grep(pattern, path="."):
+def grep(pattern : str, path : str = ".") -> str:
     """Search files for pattern"""
     try:
         result = subprocess.run(
@@ -62,7 +62,7 @@ def grep(pattern, path="."):
         return f"Error: {str(e)}"
 
 @tool
-def glob(pattern):
+def glob(pattern : str) -> str:
     """Find files by pattern"""
     try:
         files = sorted(
@@ -75,7 +75,7 @@ def glob(pattern):
         return f"Error: {str(e)}"
 
 @tool
-def bash(command):
+def bash(command : str) -> str:
     """Run shell command"""
     try:
         result = subprocess.run(
@@ -87,4 +87,4 @@ def bash(command):
     except Exception as e:
         return f"Error: {str(e)}"
 
-base_tools = [read, write, edit, grep, glob, bash]
+base_tools : list[StructuredTool] = [read, write, edit, grep, glob, bash]

@@ -2,19 +2,20 @@
 
 # from langchain_core.globals import set_debug
 from langchain_core.messages import ToolMessage
+from langchain_core.tools import StructuredTool
 
 from llm import BaseLLM, CANNBOT
 from tools.base_tools import base_tools
 from tools.tool_executor import execute_tool
 
 
-tools = base_tools
+tools : list[StructuredTool] = base_tools
 tool_map = {tool.name: tool for tool in tools}
 
 # set_debug(True) # 开启debug
 
 
-def run_agent(user_message, provider="cannbot", max_iterations=5):
+def run_agent(user_message : str, provider : str = "cannbot", max_iterations : int = 5) -> None:
     system_message = "You are a helpful assistant. Be concise."
 
     # 选取provider
