@@ -8,6 +8,7 @@ __pycache__/
 
 # Runtime data
 tmp/
+*.db
 
 # Editor / OS
 .idea/
