@@ -26,8 +26,6 @@ class BaseLLM:
             max_tokens=max_tokens            # 最大输出 token 数
         )
 
-    def get_default_message(self, system_message: str, user_message: str) -> list[BaseMessage]:
-        return [
-            SystemMessage(content=system_message),
-            HumanMessage(content=user_message),
-        ]
+    # 部分模型对发送的Message有要求，留转换接口
+    def trans_messages(self, messages: list[BaseMessage]) -> list[BaseMessage]:
+        return messages

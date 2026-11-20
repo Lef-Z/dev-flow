@@ -1,8 +1,10 @@
-# Agent核心运行文件，当需要debug时给set_debug()解开注释
+# Agent核心运行文件
+import utils
+import uuid
 
 from collections.abc import Iterator
 
-# from langchain_core.globals import set_debug
+from langchain_core.globals import set_debug
 from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, AIMessage, ToolMessage, AIMessageChunk
 from langchain_core.tools import StructuredTool
 
@@ -16,8 +18,6 @@ from tools.tool_executor import execute_tool
 
 tools: list[StructuredTool] = base_tools
 tool_map = {tool.name: tool for tool in tools}
-
-# set_debug(True) # 开启debug
 
 # ==================== 流式 chunk 收集 ====================
 
@@ -78,7 +78,6 @@ def _store_chat_message(
     elif isinstance(message, ToolMessage):
         chatMessage.role="tool"
         chatMessage.tool_call_id=message.tool_call_id
-
     else:
         raise RuntimeError(f"无法识别的message type：{message.__class__.__name__}")
 
@@ -87,9 +86,72 @@ def _store_chat_message(
     conversation.message_count += 1
 
 
-def run_agent(user_message: str, db: Session, provider: str = "cannbot", max_iterations: int = 5) -> None:
-    system_message = "You are a helpful assistant. Be concise."
+def _add_new_conversation(db: Session, system_message: str) -> tuple[Conversation, list[BaseMessage]]:
+    conversation = Conversation()
+    db.add(conversation)
+    db.flush()
+
     messages: list[BaseMessage] = []
+    _store_chat_message(db, conversation, messages, SystemMessage(content=system_message))
+    return conversation, messages
+
+
+# 获取对话历史
+def _get_session_history(
+        db: Session,
+        conversation_id: uuid.UUID | None,
+        system_message: str
+    ) -> tuple[Conversation, list[BaseMessage]]:
+    if not conversation_id:
+        return _add_new_conversation(db, system_message)
+
+    conversation = db.get(Conversation, conversation_id)
+    if not conversation:
+        return _add_new_conversation(db, system_message)
+
+    chat_messages = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.conversation_id == conversation_id)
+        .order_by(ChatMessage.index)
+        .all()
+    )
+
+    messages: list[BaseMessage] = []
+    for chat_message in chat_messages:
+        match chat_message.role:
+            case "system":
+                messages.append(SystemMessage(content=chat_message.content))
+            case "user":
+                messages.append(HumanMessage(content=chat_message.content))
+            case "assistant":
+                messages.append(AIMessage(content=chat_message.content, tool_calls=chat_message.tool_calls))
+            case "tool":
+                messages.append(ToolMessage(content=chat_message.content, tool_call_id=chat_message.tool_call_id)) 
+            case _:
+                raise RuntimeError(f"无法识别的message role：{chat_message.role}")
+
+    return conversation, messages
+
+
+def run_agent(
+        db: Session,
+        user_message: str,
+        conversation_id_str: str | None,
+        provider: str = "cannbot",
+        max_iterations: int = 5,
+        debug: bool = False
+    ) -> uuid.UUID:
+    # 是否开启debug
+    if debug:
+        set_debug(True)
+
+    # 获取历史对话
+    conversation_id = utils.uuid_or_none(conversation_id_str)
+    system_message = "You are a helpful assistant. Be concise."
+    conversation, messages = _get_session_history(db, conversation_id, system_message)
+
+    # 加入最新用户输入
+    _store_chat_message(db, conversation, messages, HumanMessage(content=user_message))
 
     # 选取provider
     if provider == "cannbot":
@@ -100,13 +162,8 @@ def run_agent(user_message: str, db: Session, provider: str = "cannbot", max_ite
     # 绑定tools
     llm_with_tools = llm.get_llm().bind_tools(tools)
 
-    conversation = Conversation()
-    db.add(conversation)
-    db.flush()
-
-    # 初始化message
-    for message in llm.get_default_message(system_message, user_message):
-        _store_chat_message(db, conversation, messages, message)
+    # 部分模型对Message有要求，需要转换
+    messages = llm.trans_messages(messages)
 
     """运行 Agent，直到模型直接回答，或达到最大循环次数。"""
     # 每轮只有两种结果：模型直接回答，或要求执行一个/多个工具。
@@ -120,7 +177,7 @@ def run_agent(user_message: str, db: Session, provider: str = "cannbot", max_ite
         # 没有工具调用，说明模型认为任务已经完成。
         if not response.tool_calls:
             db.commit()
-            return
+            return conversation.id
 
         for tool_call in response.tool_calls:
             tool_name = tool_call["name"]
@@ -141,3 +198,4 @@ def run_agent(user_message: str, db: Session, provider: str = "cannbot", max_ite
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
     print("Max iterations reached")
     db.commit()
+    return conversation.id
