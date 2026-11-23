@@ -64,7 +64,7 @@ def _store_chat_message(
 
     chatMessage = ChatMessage(
         conversation_id=conversation.id,
-        index=conversation.message_count + 1,
+        index=conversation.message_count,
         content=message.text
     )
 
@@ -86,13 +86,14 @@ def _store_chat_message(
     conversation.message_count += 1
 
 
-def _add_new_conversation(db: Session, system_message: str) -> tuple[Conversation, list[BaseMessage]]:
-    conversation = Conversation()
+def _add_new_conversation(db: Session, system_message: str, user_message: str) -> tuple[Conversation, list[BaseMessage]]:
+    conversation = Conversation(title=user_message[:300])
     db.add(conversation)
     db.flush()
 
     messages: list[BaseMessage] = []
     _store_chat_message(db, conversation, messages, SystemMessage(content=system_message))
+    _store_chat_message(db, conversation, messages, HumanMessage(content=user_message))
     return conversation, messages
 
 
@@ -100,14 +101,15 @@ def _add_new_conversation(db: Session, system_message: str) -> tuple[Conversatio
 def _get_session_history(
         db: Session,
         conversation_id: uuid.UUID | None,
-        system_message: str
+        system_message: str,
+        user_message: str
     ) -> tuple[Conversation, list[BaseMessage]]:
     if not conversation_id:
-        return _add_new_conversation(db, system_message)
+        return _add_new_conversation(db, system_message, user_message)
 
     conversation = db.get(Conversation, conversation_id)
     if not conversation:
-        return _add_new_conversation(db, system_message)
+        return _add_new_conversation(db, system_message, user_message)
 
     chat_messages = (
         db.query(ChatMessage)
@@ -130,6 +132,9 @@ def _get_session_history(
             case _:
                 raise RuntimeError(f"无法识别的message role：{chat_message.role}")
 
+    # 加入最新用户输入
+    _store_chat_message(db, conversation, messages, HumanMessage(content=user_message))
+
     return conversation, messages
 
 
@@ -145,13 +150,10 @@ def run_agent(
     if debug:
         set_debug(True)
 
-    # 获取历史对话
+    # 获取历史对话并加入最新用户输入
     conversation_id = utils.uuid_or_none(conversation_id_str)
     system_message = "You are a helpful assistant. Be concise."
-    conversation, messages = _get_session_history(db, conversation_id, system_message)
-
-    # 加入最新用户输入
-    _store_chat_message(db, conversation, messages, HumanMessage(content=user_message))
+    conversation, messages = _get_session_history(db, conversation_id, system_message, user_message)
 
     # 选取provider
     if provider == "cannbot":
