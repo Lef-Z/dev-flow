@@ -57,7 +57,7 @@ def _store_chat_message(
         conversation: Conversation,
         messages: list[BaseMessage],
         message: BaseMessage
-    ):
+    ) -> ChatMessage:
     # 先将新消息加入消息列表
     messages.append(message)
 
@@ -84,16 +84,23 @@ def _store_chat_message(
     # conversation中的消息数量+1
     conversation.message_count += 1
 
+    return chatMessage
 
-def _add_new_conversation(db: Session, system_message: str, user_message: str) -> tuple[Conversation, list[BaseMessage]]:
+
+def _add_new_conversation(
+        db: Session,
+        system_message: str,
+        user_message: str
+    ) -> tuple[Conversation, list[BaseMessage], list[ChatMessage]]:
     conversation = Conversation(title=user_message[:300])
     db.add(conversation)
     db.flush()
 
     messages: list[BaseMessage] = []
-    _store_chat_message(db, conversation, messages, SystemMessage(content=system_message))
-    _store_chat_message(db, conversation, messages, HumanMessage(content=user_message))
-    return conversation, messages
+    chat_messages: list[ChatMessage] = []
+    chat_messages.append(_store_chat_message(db, conversation, messages, SystemMessage(content=system_message)))
+    chat_messages.append(_store_chat_message(db, conversation, messages, HumanMessage(content=user_message)))
+    return conversation, messages, chat_messages
 
 
 # 获取对话历史
@@ -102,7 +109,7 @@ def _get_session_history(
         conversation_id: uuid.UUID | None,
         system_message: str,
         user_message: str
-    ) -> tuple[Conversation, list[BaseMessage]]:
+    ) -> tuple[Conversation, list[BaseMessage], list[ChatMessage]]:
     if not conversation_id:
         return _add_new_conversation(db, system_message, user_message)
 
@@ -132,9 +139,9 @@ def _get_session_history(
                 raise RuntimeError(f"无法识别的message role：{chat_message.role}")
 
     # 加入最新用户输入
-    _store_chat_message(db, conversation, messages, HumanMessage(content=user_message))
+    new_chat_message = _store_chat_message(db, conversation, messages, HumanMessage(content=user_message))
 
-    return conversation, messages
+    return conversation, messages, [new_chat_message]
 
 
 def run_agent(
@@ -144,14 +151,14 @@ def run_agent(
         provider: str = "cannbot",
         max_iterations: int = 5,
         debug: bool = False
-    ) -> uuid.UUID:
+    ) -> tuple[uuid.UUID, list[ChatMessage]]:
     # 是否开启debug
     if debug:
         set_debug(True)
 
     # 获取历史对话并加入最新用户输入
     system_message = "You are a helpful assistant. Be concise."
-    conversation, messages = _get_session_history(db, conversation_id, system_message, user_message)
+    conversation, messages, chat_messages = _get_session_history(db, conversation_id, system_message, user_message)
 
     # 选取provider
     if provider == "cannbot":
@@ -172,12 +179,12 @@ def run_agent(
         response = _collect_stream(llm_with_tools.stream(messages))
 
         # 必须先保存 assistant 消息，其中包含模型发出的 tool_call id。
-        _store_chat_message(db, conversation, messages, response)
+        chat_messages.append(_store_chat_message(db, conversation, messages, response))
 
         # 没有工具调用，说明模型认为任务已经完成。
         if not response.tool_calls:
             db.commit()
-            return conversation.id
+            return conversation.id, chat_messages
 
         for tool_call in response.tool_calls:
             tool_name = tool_call["name"]
@@ -190,12 +197,12 @@ def run_agent(
             tool_result = execute_tool(tool_name, tool_args, tool_map)
 
             # 将结果包装进 ToolMessage 并回传
-            _store_chat_message(db, conversation, messages, ToolMessage(
+            chat_messages.append(_store_chat_message(db, conversation, messages, ToolMessage(
                 content=str(tool_result),
                 tool_call_id=tool_call["id"]
-            ))
+            )))
 
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
     print("Max iterations reached")
     db.commit()
-    return conversation.id
+    return conversation.id, chat_messages

@@ -49,21 +49,14 @@ def get_history(
 # 对话接口，创建新对话或继续已有对话
 @router.post("", response_model=ChatResponse)
 def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    conversation_id = run_agent(
+    conversation_id, chat_messages = run_agent(
         db=db,
         user_message=payload.user_message,
         conversation_id=utils.uuid_or_none(payload.conversation_id_str),
         provider=payload.provider
     )
 
-    chat_messages = (
-        db.query(ChatMessage)
-        .filter(ChatMessage.conversation_id == conversation_id)
-        .order_by(ChatMessage.index)
-        .all()
-    )
-
     return {
         "conversation_id_str": str(conversation_id),
-        "chat_messages": chat_messages
+        "chat_messages": [chat_message for chat_message in chat_messages if chat_message.role != "system"]  # system提示不对外输出
     }

@@ -6,7 +6,7 @@ from typing import Any
 
 class ChatRequest(BaseModel):
     user_message: str
-    conversation_id_str: str | None
+    conversation_id_str: str | None = None
     provider: str = "cannbot"
 
 class ChatMessageSchema(BaseModel):
