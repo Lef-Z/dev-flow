@@ -1,5 +1,4 @@
 # Agent核心运行文件
-import utils
 import uuid
 
 from collections.abc import Iterator
@@ -141,7 +140,7 @@ def _get_session_history(
 def run_agent(
         db: Session,
         user_message: str,
-        conversation_id_str: str | None,
+        conversation_id: uuid.UUID | None,
         provider: str = "cannbot",
         max_iterations: int = 5,
         debug: bool = False
@@ -151,7 +150,6 @@ def run_agent(
         set_debug(True)
 
     # 获取历史对话并加入最新用户输入
-    conversation_id = utils.uuid_or_none(conversation_id_str)
     system_message = "You are a helpful assistant. Be concise."
     conversation, messages = _get_session_history(db, conversation_id, system_message, user_message)
 

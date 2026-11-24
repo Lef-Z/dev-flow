@@ -1,0 +1,69 @@
+import utils
+
+from fastapi import APIRouter, HTTPException, Depends, Query
+from sqlalchemy.orm import Session
+from typing import Any
+
+from agent.agent_core import run_agent
+from db.models import Conversation, ChatMessage
+from db.session import get_db
+from schema.chat import ChatRequest, ChatResponse
+
+# 创建路由器实例，可以统一设置路径前缀和文档标签
+router = APIRouter(
+    prefix="/chat",
+    tags=["Agent对话相关接口"]
+)
+
+
+# 对话历史查询
+@router.get("/history", response_model=ChatResponse)
+def get_history(
+    conversation_id_str: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = -1,
+    db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    conversation_id = utils.uuid_or_none(conversation_id_str)
+    if not conversation_id or not db.get(Conversation, conversation_id):
+        raise HTTPException(status_code=404, detail="未找到指定对话。")
+
+    chat_messages = (
+        db.query(ChatMessage)
+        .filter(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.role != "system",
+            ChatMessage.index > offset
+        )
+        .order_by(ChatMessage.index)
+        .limit(limit)
+        .all()
+    )
+
+    return {
+        "conversation_id_str": conversation_id_str,
+        "chat_messages": chat_messages
+    }
+
+
+# 对话接口，创建新对话或继续已有对话
+@router.post("", response_model=ChatResponse)
+def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    conversation_id = run_agent(
+        db=db,
+        user_message=payload.user_message,
+        conversation_id=utils.uuid_or_none(payload.conversation_id_str),
+        provider=payload.provider
+    )
+
+    chat_messages = (
+        db.query(ChatMessage)
+        .filter(ChatMessage.conversation_id == conversation_id)
+        .order_by(ChatMessage.index)
+        .all()
+    )
+
+    return {
+        "conversation_id_str": str(conversation_id),
+        "chat_messages": chat_messages
+    }
