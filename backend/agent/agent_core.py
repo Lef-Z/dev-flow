@@ -117,6 +117,9 @@ def _get_session_history(
     if not conversation:
         return _add_new_conversation(db, system_message, user_message)
 
+    if conversation.status != "active":
+        raise RuntimeError("回话状态非active，不可新增消息")
+
     chat_messages = (
         db.query(ChatMessage)
         .filter(ChatMessage.conversation_id == conversation_id)
