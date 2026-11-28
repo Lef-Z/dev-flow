@@ -1,3 +1,4 @@
+import math
 import utils
 
 from fastapi import APIRouter, HTTPException, Depends, Query
@@ -7,13 +8,40 @@ from typing import Any
 from agent.agent_core import run_agent
 from db.models import Conversation, ChatMessage
 from db.session import get_db
-from schema.chat import ChatRequest, ChatResponse
+from schema.base import PageResponse
+from schema.chat import ConversationSchema, ChatRequest, ChatResponse
 
 # 创建路由器实例，可以统一设置路径前缀和文档标签
 router = APIRouter(
     prefix="/chat",
     tags=["Agent对话相关接口"]
 )
+
+
+# 查询已有对话列表
+@router.get("/conversationList", response_model=PageResponse[ConversationSchema])
+def get_conversation_list(
+    page: int = Query(1, ge=1, description="页码，从1开始"),
+    size: int = Query(10, ge=1, le=100, description="每页数量，最大100"),
+    db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    offset = (page - 1) * size
+    total = db.query(Conversation).count()
+    conversations = (
+        db.query(Conversation)
+        .order_by(Conversation.updated_at.desc())
+        .offset(offset)
+        .limit(size)
+        .all()
+    )
+
+    return {
+        "total": total,
+        "page": page,
+        "size": size,
+        "pages": math.ceil(total / size) if total > 0 else 0,
+        "items": conversations
+    }
 
 
 # 对话历史查询
