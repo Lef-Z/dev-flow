@@ -1,7 +1,7 @@
 import uuid
 
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Any
 
 
@@ -27,7 +27,7 @@ class ChatMessageSchema(BaseModel):
     index: int
     role: str
     content: str
-    tool_calls: list[dict[str, Any]] = []
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     tool_call_id: str | None
     created_at: datetime
 
@@ -36,4 +36,4 @@ class ChatMessageSchema(BaseModel):
 
 class ChatResponse(BaseModel):
     conversation_id_str: str
-    chat_messages: list[ChatMessageSchema] = []
+    chat_messages: list[ChatMessageSchema] = Field(default_factory=list)
