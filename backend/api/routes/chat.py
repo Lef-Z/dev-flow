@@ -10,6 +10,7 @@ from db.models import Conversation, ChatMessage
 from db.session import get_db
 from schema.base import PageResponse
 from schema.chat import ConversationSchema, ChatRequest, ChatResponse
+from services.conversation import messages_to_schema
 
 # 创建路由器实例，可以统一设置路径前缀和文档标签
 router = APIRouter(
@@ -53,7 +54,11 @@ def get_history(
     db: Session = Depends(get_db)
 ) -> dict[str, Any]:
     conversation_id = utils.uuid_or_none(conversation_id_str)
-    if not conversation_id or not db.get(Conversation, conversation_id):
+    if not conversation_id:
+        raise HTTPException(status_code=404, detail="未找到指定对话。")
+
+    conversation = db.get(Conversation, conversation_id)
+    if not conversation:
         raise HTTPException(status_code=404, detail="未找到指定对话。")
 
     chat_messages = (
@@ -69,18 +74,15 @@ def get_history(
 
     return {
         "conversation_id_str": conversation_id_str,
-        "chat_messages": [
-            chat_message
-            for chat_message in chat_messages
-            if chat_message.payload.get("type", "") != "system" # system提示不对外输出
-        ]
+        "status": conversation.status,
+        "chat_messages": messages_to_schema(chat_messages)
     }
 
 
 # 对话接口，创建新对话或继续已有对话
 @router.post("", response_model=ChatResponse)
 def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    conversation_id, chat_messages = run_agent(
+    conversation, chat_messages = run_agent(
         db=db,
         user_message=payload.user_message,
         conversation_id=utils.uuid_or_none(payload.conversation_id_str),
@@ -88,10 +90,7 @@ def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
     )
 
     return {
-        "conversation_id_str": str(conversation_id),
-        "chat_messages": [
-            chat_message
-            for chat_message in chat_messages
-            if chat_message.payload.get("type", "") != "system" # system提示不对外输出
-        ]
+        "conversation_id_str": str(conversation.id),
+        "status": conversation.status,
+        "chat_messages": messages_to_schema(chat_messages)
     }

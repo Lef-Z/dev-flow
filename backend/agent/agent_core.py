@@ -135,7 +135,7 @@ def run_agent(
         provider: str = "cannbot",
         max_iterations: int = 5,
         debug: bool = False
-    ) -> tuple[uuid.UUID, list[ChatMessage]]:
+    ) -> tuple[Conversation, list[ChatMessage]]:
     # 是否开启debug
     if debug:
         set_debug(True)
@@ -168,7 +168,7 @@ def run_agent(
         # 没有工具调用，说明模型认为任务已经完成。
         if not response.tool_calls:
             db.commit()
-            return conversation.id, chat_messages
+            return conversation, chat_messages
 
         for tool_call in response.tool_calls:
             tool_name = tool_call["name"]
@@ -189,4 +189,4 @@ def run_agent(
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
     print("Max iterations reached")
     db.commit()
-    return conversation.id, chat_messages
+    return conversation, chat_messages

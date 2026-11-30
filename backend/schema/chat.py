@@ -2,7 +2,7 @@ import uuid
 
 from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Any
+from typing import Any, Literal
 
 
 class ConversationSchema(BaseModel):
@@ -16,21 +16,27 @@ class ConversationSchema(BaseModel):
     # Pydantic v2 关键配置：允许直接从数据库 ORM 对象读取属性并转换
     model_config = ConfigDict(from_attributes=True)
 
+class ToolCallSchema(BaseModel):
+    id: str
+    name: str
+    args: dict[str, Any]
+    status: Literal["success", "error", "pending"]
+    tool_result: str | None = None
+
+class ChatMessageSchema(BaseModel):
+    conversation_id: uuid.UUID
+    index: int
+    type: str
+    content: str | None
+    tool_calls: list[ToolCallSchema] = Field(default_factory=list)
+    created_at: datetime
+
 class ChatRequest(BaseModel):
     user_message: str
     conversation_id_str: str | None = None
     provider: str = "cannbot"
-
-class ChatMessageSchema(BaseModel):
-    id: uuid.UUID
-    conversation_id: uuid.UUID
-    index: int
-    payload: dict[str, Any]
-    created_at: datetime
-
-    # Pydantic v2 关键配置：允许直接从数据库 ORM 对象读取属性并转换
-    model_config = ConfigDict(from_attributes=True)
-
+    
 class ChatResponse(BaseModel):
     conversation_id_str: str
+    status: Literal["active", "error", "pending"]
     chat_messages: list[ChatMessageSchema] = Field(default_factory=list)
