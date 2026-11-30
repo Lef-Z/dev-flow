@@ -4,7 +4,10 @@ import uuid
 from collections.abc import Iterator
 
 from langchain_core.globals import set_debug
-from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, AIMessage, ToolMessage, AIMessageChunk
+from langchain_core.messages import (
+    BaseMessage, SystemMessage, HumanMessage, AIMessage, ToolMessage, AIMessageChunk,
+    message_to_dict, _message_from_dict
+)
 from langchain_core.tools import StructuredTool
 
 from sqlalchemy.orm import Session
@@ -64,21 +67,8 @@ def _store_chat_message(
     chatMessage = ChatMessage(
         conversation_id=conversation.id,
         index=conversation.message_count,
-        content=message.text
+        payload=message_to_dict(message)
     )
-
-    if isinstance(message, SystemMessage):
-        chatMessage.role="system"
-    elif isinstance(message, HumanMessage):
-        chatMessage.role="user"
-    elif isinstance(message, AIMessage):
-        chatMessage.role="assistant"
-        chatMessage.tool_calls=[dict(call) for call in (message.tool_calls or []) if isinstance(call, dict)]
-    elif isinstance(message, ToolMessage):
-        chatMessage.role="tool"
-        chatMessage.tool_call_id=message.tool_call_id
-    else:
-        raise RuntimeError(f"无法识别的message type：{message.__class__.__name__}")
 
     db.add(chatMessage)
     # conversation中的消息数量+1
@@ -127,19 +117,10 @@ def _get_session_history(
         .all()
     )
 
-    messages: list[BaseMessage] = []
-    for chat_message in chat_messages:
-        match chat_message.role:
-            case "system":
-                messages.append(SystemMessage(content=chat_message.content))
-            case "user":
-                messages.append(HumanMessage(content=chat_message.content))
-            case "assistant":
-                messages.append(AIMessage(content=chat_message.content, tool_calls=chat_message.tool_calls))
-            case "tool":
-                messages.append(ToolMessage(content=chat_message.content, tool_call_id=chat_message.tool_call_id)) 
-            case _:
-                raise RuntimeError(f"无法识别的message role：{chat_message.role}")
+    messages: list[BaseMessage] = [
+        _message_from_dict(chat_message.payload)
+        for chat_message in chat_messages
+    ]
 
     # 加入最新用户输入
     new_chat_message = _store_chat_message(db, conversation, messages, HumanMessage(content=user_message))

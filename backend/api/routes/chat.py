@@ -60,7 +60,6 @@ def get_history(
         db.query(ChatMessage)
         .filter(
             ChatMessage.conversation_id == conversation_id,
-            ChatMessage.role != "system",
             ChatMessage.index > offset
         )
         .order_by(ChatMessage.index)
@@ -70,7 +69,11 @@ def get_history(
 
     return {
         "conversation_id_str": conversation_id_str,
-        "chat_messages": chat_messages
+        "chat_messages": [
+            chat_message
+            for chat_message in chat_messages
+            if chat_message.payload.get("type", "") != "system" # system提示不对外输出
+        ]
     }
 
 
@@ -86,5 +89,9 @@ def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
 
     return {
         "conversation_id_str": str(conversation_id),
-        "chat_messages": [chat_message for chat_message in chat_messages if chat_message.role != "system"]  # system提示不对外输出
+        "chat_messages": [
+            chat_message
+            for chat_message in chat_messages
+            if chat_message.payload.get("type", "") != "system" # system提示不对外输出
+        ]
     }

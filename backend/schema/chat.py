@@ -25,10 +25,7 @@ class ChatMessageSchema(BaseModel):
     id: uuid.UUID
     conversation_id: uuid.UUID
     index: int
-    role: str
-    content: str
-    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
-    tool_call_id: str | None
+    payload: dict[str, Any]
     created_at: datetime
 
     # Pydantic v2 关键配置：允许直接从数据库 ORM 对象读取属性并转换

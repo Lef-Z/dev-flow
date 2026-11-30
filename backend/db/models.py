@@ -28,8 +28,5 @@ class ChatMessage(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)  # 持久消息身份，翻页/反馈/精确回忆用它
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("conversations.id"), nullable=True, index=True)  # 隔离同仓库多段讨论
     index: Mapped[int] = mapped_column(Integer, index=True) # 此条消息在所有消息中的顺序编号
-    role: Mapped[str] = mapped_column(String(40), index=True)  # user/assistant/system/tool 等消息角色
-    content: Mapped[str | None] = mapped_column(Text)  # 原始消息正文
-    tool_calls: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)  # 本消息对应调用轨迹，assistant角色使用
-    tool_call_id: Mapped[str | None] = mapped_column(String(64), index=True)   # ToolMessage对应工具调用id，tool角色使用
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)   # 原始消息内容
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
