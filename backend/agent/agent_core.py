@@ -4,16 +4,13 @@ import uuid
 from collections.abc import Iterator
 
 from langchain_core.globals import set_debug
-from langchain_core.messages import (
-    BaseMessage, SystemMessage, HumanMessage, AIMessage, ToolMessage, AIMessageChunk,
-    message_to_dict, _message_from_dict
-)
+from langchain_core.messages import AIMessage, ToolMessage, AIMessageChunk
 from langchain_core.tools import StructuredTool
 
 from sqlalchemy.orm import Session
 
-from db.models import Conversation, ChatMessage
 from llm import BaseLLM, CANNBOT
+from services.conversation import ConversationMeta, get_session_history
 from tools.base_tools import base_tools
 from tools.tool_executor import execute_tool
 
@@ -54,80 +51,6 @@ def _collect_stream(stream: Iterator[AIMessage]):
     return gathered_chunk
 
 
-# 将对话过程中每一条信息存表，包括system信息、user信息、大模型返回assistant信息、工具调用结果tool信息
-def _store_chat_message(
-        db: Session,
-        conversation: Conversation,
-        messages: list[BaseMessage],
-        message: BaseMessage
-    ) -> ChatMessage:
-    # 先将新消息加入消息列表
-    messages.append(message)
-
-    chatMessage = ChatMessage(
-        conversation_id=conversation.id,
-        index=conversation.message_count,
-        payload=message_to_dict(message)
-    )
-
-    db.add(chatMessage)
-    # conversation中的消息数量+1
-    conversation.message_count += 1
-
-    return chatMessage
-
-
-def _add_new_conversation(
-        db: Session,
-        system_message: str,
-        user_message: str
-    ) -> tuple[Conversation, list[BaseMessage], list[ChatMessage]]:
-    conversation = Conversation(title=user_message[:300])
-    db.add(conversation)
-    db.flush()
-
-    messages: list[BaseMessage] = []
-    chat_messages: list[ChatMessage] = []
-    chat_messages.append(_store_chat_message(db, conversation, messages, SystemMessage(content=system_message)))
-    chat_messages.append(_store_chat_message(db, conversation, messages, HumanMessage(content=user_message)))
-    return conversation, messages, chat_messages
-
-
-# 获取对话历史
-def _get_session_history(
-        db: Session,
-        conversation_id: uuid.UUID | None,
-        system_message: str,
-        user_message: str
-    ) -> tuple[Conversation, list[BaseMessage], list[ChatMessage]]:
-    if not conversation_id:
-        return _add_new_conversation(db, system_message, user_message)
-
-    conversation = db.get(Conversation, conversation_id)
-    if not conversation:
-        return _add_new_conversation(db, system_message, user_message)
-
-    if conversation.status != "active":
-        raise RuntimeError("回话状态非active，不可新增消息")
-
-    chat_messages = (
-        db.query(ChatMessage)
-        .filter(ChatMessage.conversation_id == conversation_id)
-        .order_by(ChatMessage.index)
-        .all()
-    )
-
-    messages: list[BaseMessage] = [
-        _message_from_dict(chat_message.payload)
-        for chat_message in chat_messages
-    ]
-
-    # 加入最新用户输入
-    new_chat_message = _store_chat_message(db, conversation, messages, HumanMessage(content=user_message))
-
-    return conversation, messages, [new_chat_message]
-
-
 def run_agent(
         db: Session,
         user_message: str,
@@ -135,14 +58,14 @@ def run_agent(
         provider: str = "cannbot",
         max_iterations: int = 5,
         debug: bool = False
-    ) -> tuple[Conversation, list[ChatMessage]]:
+    ) -> ConversationMeta:
     # 是否开启debug
     if debug:
         set_debug(True)
 
     # 获取历史对话并加入最新用户输入
     system_message = "You are a helpful assistant. Be concise."
-    conversation, messages, chat_messages = _get_session_history(db, conversation_id, system_message, user_message)
+    conversation_meta = get_session_history(db, conversation_id, system_message, user_message)
 
     # 选取provider
     if provider == "cannbot":
@@ -154,21 +77,21 @@ def run_agent(
     llm_with_tools = llm.get_llm().bind_tools(tools)
 
     # 部分模型对Message有要求，需要转换
-    messages = llm.trans_messages(messages)
+    conversation_meta.messages = llm.trans_messages(conversation_meta.messages)
 
     """运行 Agent，直到模型直接回答，或达到最大循环次数。"""
     # 每轮只有两种结果：模型直接回答，或要求执行一个/多个工具。
     for _ in range(max_iterations):
         # 流式输出，文字回答逐字打印
-        response = _collect_stream(llm_with_tools.stream(messages))
+        response = _collect_stream(llm_with_tools.stream(conversation_meta.messages))
 
-        # 必须先保存 assistant 消息，其中包含模型发出的 tool_call id。
-        chat_messages.append(_store_chat_message(db, conversation, messages, response))
+        # 必须先保存 assistant 消息，其中包含模型发出的 tool_call_id。
+        conversation_meta.add_new_message(db, response)
 
         # 没有工具调用，说明模型认为任务已经完成。
         if not response.tool_calls:
             db.commit()
-            return conversation, chat_messages
+            return conversation_meta
 
         for tool_call in response.tool_calls:
             tool_name = tool_call["name"]
@@ -181,12 +104,12 @@ def run_agent(
             tool_result = execute_tool(tool_name, tool_args, tool_map)
 
             # 将结果包装进 ToolMessage 并回传
-            chat_messages.append(_store_chat_message(db, conversation, messages, ToolMessage(
+            conversation_meta.add_new_message(db, ToolMessage(
                 content=str(tool_result),
                 tool_call_id=tool_call["id"]
-            )))
+            ))
 
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
     print("Max iterations reached")
     db.commit()
-    return conversation, chat_messages
+    return conversation_meta

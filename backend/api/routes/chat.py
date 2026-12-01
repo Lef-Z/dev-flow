@@ -82,7 +82,7 @@ def get_history(
 # 对话接口，创建新对话或继续已有对话
 @router.post("", response_model=ChatResponse)
 def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    conversation, chat_messages = run_agent(
+    conversation_meta = run_agent(
         db=db,
         user_message=payload.user_message,
         conversation_id=utils.uuid_or_none(payload.conversation_id_str),
@@ -90,7 +90,7 @@ def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
     )
 
     return {
-        "conversation_id_str": str(conversation.id),
-        "status": conversation.status,
-        "chat_messages": messages_to_schema(chat_messages)
+        "conversation_id_str": str(conversation_meta.conversation.id),
+        "status": conversation_meta.conversation.status,
+        "chat_messages": messages_to_schema(conversation_meta.new_chat_messages)
     }
