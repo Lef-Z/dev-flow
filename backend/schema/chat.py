@@ -24,7 +24,7 @@ class ToolCallSchema(BaseModel):
     tool_result: str | None = None
 
 class ChatMessageSchema(BaseModel):
-    conversation_id: uuid.UUID
+    conversation_id: uuid.UUID | None
     index: int
     type: str
     content: str | None

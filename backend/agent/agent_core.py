@@ -5,7 +5,7 @@ from collections.abc import Iterator
 
 from langchain_core.globals import set_debug
 from langchain_core.messages import AIMessage, ToolMessage, AIMessageChunk
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import BaseTool
 
 from sqlalchemy.orm import Session
 
@@ -15,12 +15,12 @@ from tools.base_tools import base_tools
 from tools.tool_executor import execute_tool
 
 
-tools: list[StructuredTool] = base_tools
+tools: list[BaseTool] = base_tools
 tool_map = {tool.name: tool for tool in tools}
 
 # ==================== 流式 chunk 收集 ====================
 
-def _collect_stream(stream: Iterator[AIMessage]):
+def _collect_stream(stream: Iterator[AIMessage]) -> AIMessageChunk:
     """
     从流式 chunk 中收集完整的文字内容和工具调用。
 

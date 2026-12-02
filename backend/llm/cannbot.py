@@ -102,7 +102,7 @@ class CANNBOT(BaseLLM):
         return data["vk"], data.get("modelAllowList")
 
 
-    def get_llm(self, temperature: int = 0.3, max_tokens: int = 1000) -> ChatOpenAI:
+    def get_llm(self, temperature: float = 0.3, max_tokens: int = 1000) -> ChatOpenAI:
         # 1. 从配置取 JWT 与 VK
         config_path = Path("config.yaml")
         if config_path.exists():
@@ -162,5 +162,5 @@ class CANNBOT(BaseLLM):
                 "x-api-vkey": vk,
             },
             temperature=temperature,           # 生成温度
-            max_tokens=max_tokens,
+            max_completion_tokens=max_tokens,
         )

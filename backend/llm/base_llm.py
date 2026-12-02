@@ -2,7 +2,7 @@
 import os
 
 from dotenv import load_dotenv
-from langchain_core.messages import HumanMessage, SystemMessage, BaseMessage
+from langchain_core.messages import BaseMessage
 from langchain_openai import ChatOpenAI
 
 class BaseLLM:
@@ -15,7 +15,7 @@ class BaseLLM:
         if not os.getenv("OPENAI_BASE_URL"):
             raise RuntimeError("缺少OPENAI_BASE_URL")
 
-    def get_llm(self, temperature: int = 0.3, max_tokens: int = 1000) -> ChatOpenAI:
+    def get_llm(self, temperature: float = 0.3, max_tokens: int = 1000) -> ChatOpenAI:
         self._load_env()
 
         return ChatOpenAI(
@@ -23,7 +23,7 @@ class BaseLLM:
             use_responses_api=True,             # 显式启用 Responses 接口
             output_version="responses/v1",      # 指定使用新版响应数据结构解析
             temperature=temperature,           # 生成温度
-            max_tokens=max_tokens            # 最大输出 token 数
+            max_completion_tokens=max_tokens            # 最大输出 token 数
         )
 
     # 部分模型对发送的Message有要求，留转换接口

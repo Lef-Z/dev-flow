@@ -3,7 +3,7 @@ import glob as glob_module
 import os
 import subprocess
 
-from langchain_core.tools import tool, StructuredTool
+from langchain_core.tools import tool, BaseTool
 
 @tool
 def read(path: str, offset: int | None = None, limit: int | None = None) -> str:
@@ -87,4 +87,4 @@ def bash(command: str) -> str:
     except Exception as e:
         return f"Error: {str(e)}"
 
-base_tools: list[StructuredTool] = [read, write, edit, grep, glob, bash]
+base_tools: list[BaseTool] = [read, write, edit, grep, glob, bash]

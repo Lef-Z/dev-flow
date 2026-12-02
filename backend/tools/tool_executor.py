@@ -2,7 +2,7 @@
 import re
 import sys
 
-from langchain_core.tools import StructuredTool
+from langchain_core.tools import BaseTool
 from typing import Any
 
 AUTO_APPROVE = False
@@ -91,14 +91,14 @@ before_hooks = [hook_blacklist, hook_confirm]
 after_hooks = [hook_truncate]
 
 
-def execute_tool(tool_name: str, args: dict[str, Any], tool_map: dict[str, StructuredTool]) -> str:
+def execute_tool(tool_name: str, args: dict[str, Any], tool_map: dict[str, BaseTool]) -> str:
     """通用工具执行: before hooks → 执行 → after hooks"""
     # before hook 可以在副作用发生前阻止调用，例如危险命令或用户拒绝。
     for hook in before_hooks:
         blocked, msg = hook(tool_name, args)
         if blocked:
             print(f"  {msg}")
-            return msg
+            return str(msg)
 
     # 从映射字典中安全获取工具
     selected_tool = tool_map.get(tool_name)
