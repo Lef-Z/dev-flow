@@ -10,7 +10,7 @@ from langchain_core.messages import (
 from sqlalchemy.orm import Session
 
 from db.models import Conversation, ChatMessage
-from schema.chat import ChatMessageSchema, ToolCallSchema
+from schemas.chat import ChatMessageSchema, ToolCallSchema
 
 
 # 一轮对话的元数据，存放对话信息、新增信息，提供各种方法

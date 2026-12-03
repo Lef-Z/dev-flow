@@ -5,11 +5,11 @@ from fastapi import APIRouter, HTTPException, Depends, Query
 from sqlalchemy.orm import Session
 from typing import Any
 
-from agent.agent_core import run_agent
+from agents.agent_core import run_agent
 from db.models import Conversation, ChatMessage
 from db.session import get_db
-from schema.base import PageResponse
-from schema.chat import ConversationSchema, ChatRequest, ChatResponse
+from schemas.base import PageResponse
+from schemas.chat import ConversationSchema, ChatRequest, ChatResponse
 from services.conversation import messages_to_schema
 
 # 创建路由器实例，可以统一设置路径前缀和文档标签
