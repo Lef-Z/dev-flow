@@ -31,9 +31,13 @@ class ChatMessageSchema(BaseModel):
     tool_calls: list[ToolCallSchema] = Field(default_factory=list)
     created_at: datetime
 
+class NewChatRequest(BaseModel):
+    user_message: str   # 新对话user_message为必填
+    provider: str = "cannbot"
+
 class ChatRequest(BaseModel):
     user_message: str | None = None
-    conversation_id_str: str | None = None
+    conversation_id_str: str
     provider: str = "cannbot"
     
 class ChatResponse(BaseModel):

@@ -54,23 +54,14 @@ def _collect_stream(stream: Iterator[AIMessage]) -> AIMessageChunk:
 def run_agent(
         db: Session,
         user_message: str | None,
-        conversation_id: uuid.UUID | None,
+        conversation_meta: ConversationMeta,
         provider: str = "cannbot",
         max_iterations: int = 5,
         debug: bool = False
-    ) -> ConversationMeta:
+    ) -> None:
     # 是否开启debug
     if debug:
         set_debug(True)
-
-    # 获取历史对话并加入最新用户输入
-    system_message = "You are a helpful assistant. Be concise."
-    conversation_meta = get_session_history(db, conversation_id)
-
-    if not conversation_meta:
-        if not user_message:
-            raise RuntimeError("新建会话必须要有user_message")
-        conversation_meta = add_new_conversation(db, system_message, user_message)
 
     if conversation_meta.conversation.status != "active":
         raise RuntimeError("会话状态非active，不可新增消息")
@@ -78,6 +69,10 @@ def run_agent(
     # 加入最新用户输入
     if user_message:
         conversation_meta.add_new_message(db, HumanMessage(content=user_message))
+
+    # 如果最后一条message是AI返回的消息，没有其他新增消息，则直接返回
+    if isinstance(conversation_meta.messages[-1], AIMessage):
+        return
 
     # 选取provider
     if provider == "cannbot":
@@ -103,7 +98,7 @@ def run_agent(
         # 没有工具调用，说明模型认为任务已经完成。
         if not response.tool_calls:
             db.commit()
-            return conversation_meta
+            return
 
         pending = False
 
@@ -125,9 +120,9 @@ def run_agent(
         if pending:
             conversation_meta.conversation.status = "pending"
             db.commit()
-            return conversation_meta
+            return
 
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
     print("Max iterations reached")
     db.commit()
-    return conversation_meta
+    return

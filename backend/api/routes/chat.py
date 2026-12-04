@@ -10,8 +10,8 @@ from agents.agent_core import tool_map, run_agent
 from db.models import Conversation, ChatMessage
 from db.session import get_db
 from schemas.base import PageResponse
-from schemas.chat import ToolCallSchema, ConversationSchema, ChatRequest, ChatResponse, ToolConfirmRequest
-from services.conversation import get_session_history, messages_to_schema
+from schemas.chat import ToolCallSchema, ConversationSchema, NewChatRequest, ChatRequest, ChatResponse, ToolConfirmRequest
+from services.conversation import add_new_conversation, get_session_history, messages_to_schema
 from tools.tool_executor import ToolStatus, execute_tool
 
 # 创建路由器实例，可以统一设置路径前缀和文档标签
@@ -81,13 +81,38 @@ def get_history(
     }
 
 
-# 对话接口，创建新对话或继续已有对话
-@router.post("", response_model=ChatResponse)
-def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    conversation_meta = run_agent(
+# 对话接口，新建对话
+@router.post("/new", response_model=ChatResponse)
+def new_chat(payload: NewChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+
+    conversation_meta = add_new_conversation(db, "You are a helpful assistant. Be concise.", payload.user_message)
+
+    run_agent(
         db=db,
         user_message=payload.user_message,
-        conversation_id=utils.uuid_or_none(payload.conversation_id_str),
+        conversation_meta=conversation_meta,
+        provider=payload.provider
+    )
+
+    return {
+        "conversation_id_str": str(conversation_meta.conversation.id),
+        "status": conversation_meta.conversation.status,
+        "chat_messages": messages_to_schema(conversation_meta.new_chat_messages)
+    }
+
+
+# 对话接口，继续已有对话
+@router.post("", response_model=ChatResponse)
+def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+
+    conversation_meta = get_session_history(db, utils.uuid_or_none(payload.conversation_id_str))
+    if not conversation_meta:
+        raise HTTPException(status_code=404, detail="未找到指定对话。")
+
+    run_agent(
+        db=db,
+        user_message=payload.user_message,
+        conversation_meta=conversation_meta,
         provider=payload.provider
     )
 
