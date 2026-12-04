@@ -4,15 +4,15 @@ import uuid
 from collections.abc import Iterator
 
 from langchain_core.globals import set_debug
-from langchain_core.messages import AIMessage, ToolMessage, AIMessageChunk
+from langchain_core.messages import HumanMessage, AIMessage, ToolMessage, AIMessageChunk
 from langchain_core.tools import BaseTool
 
 from sqlalchemy.orm import Session
 
 from llm import BaseLLM, CANNBOT
-from services.conversation import ConversationMeta, get_session_history
+from services.conversation import ConversationMeta, add_new_conversation, get_session_history
 from tools.base_tools import base_tools
-from tools.tool_executor import execute_tool
+from tools.tool_executor import ToolStatus, execute_tool
 
 
 tools: list[BaseTool] = base_tools
@@ -53,7 +53,7 @@ def _collect_stream(stream: Iterator[AIMessage]) -> AIMessageChunk:
 
 def run_agent(
         db: Session,
-        user_message: str,
+        user_message: str | None,
         conversation_id: uuid.UUID | None,
         provider: str = "cannbot",
         max_iterations: int = 5,
@@ -65,7 +65,19 @@ def run_agent(
 
     # 获取历史对话并加入最新用户输入
     system_message = "You are a helpful assistant. Be concise."
-    conversation_meta = get_session_history(db, conversation_id, system_message, user_message)
+    conversation_meta = get_session_history(db, conversation_id)
+
+    if not conversation_meta:
+        if not user_message:
+            raise RuntimeError("新建会话必须要有user_message")
+        conversation_meta = add_new_conversation(db, system_message, user_message)
+
+    if conversation_meta.conversation.status != "active":
+        raise RuntimeError("会话状态非active，不可新增消息")
+
+    # 加入最新用户输入
+    if user_message:
+        conversation_meta.add_new_message(db, HumanMessage(content=user_message))
 
     # 选取provider
     if provider == "cannbot":
@@ -93,21 +105,27 @@ def run_agent(
             db.commit()
             return conversation_meta
 
+        pending = False
+
         for tool_call in response.tool_calls:
-            tool_name = tool_call["name"]
-            tool_args = tool_call["args"]  # 这是一个字典，例如 {"city": "北京", "date": "明天"}
-
-            print(f"   - 工具名称: {tool_name}")
-            print(f"   - 参数内容: {tool_args}")
-
             # 工具执行
-            tool_result = execute_tool(tool_name, tool_args, tool_map)
+            tool_status, tool_result = execute_tool(tool_call["name"], tool_call["args"], tool_map)
+
+            if tool_status == ToolStatus.PENDING:
+                pending = True
+                continue
 
             # 将结果包装进 ToolMessage 并回传
             conversation_meta.add_new_message(db, ToolMessage(
                 content=str(tool_result),
-                tool_call_id=tool_call["id"]
+                tool_call_id=tool_call["id"],
+                status="error" if tool_status == ToolStatus.BLOCKED else "success"
             ))
+
+        if pending:
+            conversation_meta.conversation.status = "pending"
+            db.commit()
+            return conversation_meta
 
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
     print("Max iterations reached")

@@ -1,11 +1,17 @@
 # 工具执行统一入口
 import re
-import sys
 
+from collections.abc import Callable
+from enum import Enum
 from langchain_core.tools import BaseTool
 from typing import Any
 
-AUTO_APPROVE = False
+auto_approved_tools = ["read", "grep", "glob"]
+
+class ToolStatus(Enum):
+    BLOCKED = 0
+    PENDING = 1
+    RELEASE = 2
 
 # --- 防线 1: 命令黑名单 ---
 
@@ -31,33 +37,12 @@ def _is_dangerous(command):
     return False, None
 
 
-# --- 防线 2: 用户确认 ---
-
-
-def _ask_user_confirmation(tool_name, args):
-    if AUTO_APPROVE:
-        return True
-    print(f"\n┌─ 确认执行 ─────────────────────────────")
-    print(f"│ 工具: {tool_name}")
-    for key, value in args.items():
-        print(f"│ {key}: {str(value)[:200]}")
-    print(f"└────────────────────────────────────────")
-    while True:
-        answer = input("[Y]执行 / [N]跳过 / [Q]终止 > ").strip().lower()
-        if answer in ("y", "yes", ""):
-            return True
-        elif answer in ("n", "no"):
-            return False
-        elif answer in ("q", "quit"):
-            sys.exit(0)
-
-
-# --- 防线 3: 输出截断 ---
+# --- 防线 2: 输出截断 ---
 
 MAX_OUTPUT_LENGTH = 5000
 
 
-def _truncate_output(text):
+def _truncate_output(text: str):
     if len(text) <= MAX_OUTPUT_LENGTH:
         return text
     half = MAX_OUTPUT_LENGTH // 2
@@ -69,37 +54,55 @@ def _truncate_output(text):
 # --- Hook 管道 ---
 
 
-def hook_blacklist(tool_name, args):
+def hook_blacklist(tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
     if tool_name == "bash":
         dangerous, pattern = _is_dangerous(args.get("command", ""))
         if dangerous:
             return True, f"🚫 命令被拦截（匹配: {pattern}）"
-    return False, None
+    return False, ""
 
 
-def hook_confirm(tool_name, args):
-    if not _ask_user_confirmation(tool_name, args):
-        return True, "用户跳过了此操作。"
-    return False, None
-
-
-def hook_truncate(tool_name, result):
+def hook_truncate(tool_name: str, result: str) -> str:
     return _truncate_output(result)
 
 
-before_hooks = [hook_blacklist, hook_confirm]
-after_hooks = [hook_truncate]
+before_hooks: list[Callable[[str, dict[str, Any]], tuple[bool, str]]] = [hook_blacklist]
+after_hooks: list[Callable[[str, str], str]] = [hook_truncate]
 
 
-def execute_tool(tool_name: str, args: dict[str, Any], tool_map: dict[str, BaseTool]) -> str:
+# --- 防线 3: 用户确认 ---
+
+def _need_confirm(tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
+    if tool_name in auto_approved_tools:
+        return False, ""
+    return True, "待用户确认"
+
+
+def execute_tool(
+        tool_name: str,
+        args: dict[str, Any],
+        tool_map: dict[str, BaseTool],
+        confirmed: bool = False
+    ) -> tuple[ToolStatus, str]:
+
     """通用工具执行: before hooks → 执行 → after hooks"""
-    # before hook 可以在副作用发生前阻止调用，例如危险命令或用户拒绝。
-    for hook in before_hooks:
-        blocked, msg = hook(tool_name, args)
-        if blocked:
-            print(f"  {msg}")
-            return str(msg)
+    # 未被用户确认的工具执行需要执行前处理，已被用户确认的工具操作可以跳过
+    if not confirmed:
+        # before hook 可以在副作用发生前阻止调用，例如危险命令。
+        for hook in before_hooks:
+            blocked, msg = hook(tool_name, args)
+            if blocked:
+                print(f"  {msg}")
+                return ToolStatus.BLOCKED, msg
 
+        need_confirm, reason = _need_confirm(tool_name, args)
+        if need_confirm:
+            return ToolStatus.PENDING, reason
+
+    print("工具执行:")
+    print(f"   - 工具名称: {tool_name}")
+    print(f"   - 参数内容: {args}")
+    
     # 从映射字典中安全获取工具
     selected_tool = tool_map.get(tool_name)
 
@@ -109,8 +112,11 @@ def execute_tool(tool_name: str, args: dict[str, Any], tool_map: dict[str, BaseT
         result = selected_tool.invoke(args)
     else:
         result = f"Error: Tool {tool_name} not found."
+        return ToolStatus.BLOCKED, result
 
     # after hook 只处理已经产生的结果，例如截断过长输出。
     for hook in after_hooks:
         result = hook(tool_name, result)
-    return result
+
+    print(f"   - 执行结果: {result}")
+    return ToolStatus.RELEASE, result

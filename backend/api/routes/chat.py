@@ -2,15 +2,17 @@ import math
 import utils
 
 from fastapi import APIRouter, HTTPException, Depends, Query
+from langchain_core.messages import AIMessage, ToolMessage
 from sqlalchemy.orm import Session
 from typing import Any
 
-from agents.agent_core import run_agent
+from agents.agent_core import tool_map, run_agent
 from db.models import Conversation, ChatMessage
 from db.session import get_db
 from schemas.base import PageResponse
-from schemas.chat import ConversationSchema, ChatRequest, ChatResponse
-from services.conversation import messages_to_schema
+from schemas.chat import ToolCallSchema, ConversationSchema, ChatRequest, ChatResponse, ToolConfirmRequest
+from services.conversation import get_session_history, messages_to_schema
+from tools.tool_executor import ToolStatus, execute_tool
 
 # 创建路由器实例，可以统一设置路径前缀和文档标签
 router = APIRouter(
@@ -94,3 +96,56 @@ def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
         "status": conversation_meta.conversation.status,
         "chat_messages": messages_to_schema(conversation_meta.new_chat_messages)
     }
+
+
+# 工具确认接口，用户确认同意或拒绝调用工具
+@router.post("/toolConfirm", response_model=ToolCallSchema)
+def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    conversation_meta = get_session_history(db, utils.uuid_or_none(payload.conversation_id_str))
+    if not conversation_meta:
+        raise HTTPException(status_code=404, detail="未找到指定对话。")
+
+    if conversation_meta.conversation.status != "pending":
+        raise RuntimeError("会话状态非pending，无需确认工具调用")
+
+    # 已调用工具数量，用于和ai请求的工具调用数量做比较，确认是否所有工具调用都已处理
+    tool_called_num = 0
+
+    for message in reversed(conversation_meta.messages):
+        if isinstance(message, ToolMessage):
+            if message.tool_call_id == payload.tool_call_id:
+                raise RuntimeError("工具已确认过，无需再次确认")
+            tool_called_num += 1
+
+        elif isinstance(message, AIMessage):
+            tool_call = next((x for x in message.tool_calls if x["id"] == payload.tool_call_id), None)
+            if not tool_call:
+                raise RuntimeError("错误的tool_call_id，请检查")
+
+            if not payload.confirm:
+                tool_status, tool_result = ToolStatus.BLOCKED, "用户拒绝了此操作"
+            else:
+                tool_status, tool_result = execute_tool(tool_call["name"], tool_call["args"], tool_map, True)   # TODO 暂时使用agent_core中的tool_map，后续根据不同的agent带入不同的tool_map
+
+            # 将结果包装进 ToolMessage
+            conversation_meta.add_new_message(db, ToolMessage(
+                content=str(tool_result),
+                tool_call_id=tool_call["id"],
+                status="error" if tool_status == ToolStatus.BLOCKED else "success"
+            ))
+
+            if len(message.tool_calls) == tool_called_num + 1:
+                conversation_meta.conversation.status = "active"
+            db.commit()
+
+            return {
+                "id": payload.tool_call_id,
+                "name": tool_call["name"],
+                "args": tool_call["args"],
+                "status": "error" if tool_status == ToolStatus.BLOCKED else "success",
+                "tool_result": tool_result
+            }
+        else:
+            raise RuntimeError("会话状态出错，异常处于pending状态")
+
+    raise RuntimeError("会话状态出错，异常处于pending状态")

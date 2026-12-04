@@ -32,6 +32,7 @@ class ConversationMeta():
         )
     
         db.add(chatMessage)
+        db.flush()
         # conversation中的消息数量+1
         self.conversation.message_count += 1
         self.new_chat_messages.append(chatMessage)
@@ -48,7 +49,6 @@ def add_new_conversation(
 
     conversation_meta = ConversationMeta(conversation=conversation)
     conversation_meta.add_new_message(db, SystemMessage(content=system_message))
-    conversation_meta.add_new_message(db, HumanMessage(content=user_message))
 
     return conversation_meta
 
@@ -56,19 +56,14 @@ def add_new_conversation(
 # 获取对话历史
 def get_session_history(
         db: Session,
-        conversation_id: uuid.UUID | None,
-        system_message: str,
-        user_message: str
-    ) -> ConversationMeta:
+        conversation_id: uuid.UUID | None
+    ) -> ConversationMeta | None:
     if not conversation_id:
-        return add_new_conversation(db, system_message, user_message)
+        return None
 
     conversation = db.get(Conversation, conversation_id)
     if not conversation:
-        return add_new_conversation(db, system_message, user_message)
-
-    if conversation.status != "active":
-        raise RuntimeError("回话状态非active，不可新增消息")
+        return None
 
     chat_messages = (
         db.query(ChatMessage)
@@ -77,18 +72,13 @@ def get_session_history(
         .all()
     )
 
-    conversation_meta = ConversationMeta(
+    return ConversationMeta(
         conversation=conversation,
         messages=[
             _message_from_dict(chat_message.payload)
             for chat_message in chat_messages
         ]
     )
-
-    # 加入最新用户输入
-    conversation_meta.add_new_message(db, HumanMessage(content=user_message))
-
-    return conversation_meta
 
 
 def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSchema]:
@@ -115,9 +105,9 @@ def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSche
                 content=message.text,
                 tool_calls=[
                     ToolCallSchema(
-                        id=tool_call.get("id"), # 反序列化后的tool_call是dict，所以只能用get，下同
-                        name=tool_call.get("name"),
-                        args=tool_call.get("args"),
+                        id=tool_call["id"], # 反序列化后的tool_call是dict，所以只能用get，下同
+                        name=tool_call["name"],
+                        args=tool_call["args"],
                         status="pending"
                     )
                     for tool_call in message.tool_calls

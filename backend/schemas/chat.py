@@ -32,7 +32,7 @@ class ChatMessageSchema(BaseModel):
     created_at: datetime
 
 class ChatRequest(BaseModel):
-    user_message: str
+    user_message: str | None = None
     conversation_id_str: str | None = None
     provider: str = "cannbot"
     
@@ -40,3 +40,8 @@ class ChatResponse(BaseModel):
     conversation_id_str: str
     status: Literal["active", "error", "pending"]
     chat_messages: list[ChatMessageSchema] = Field(default_factory=list)
+
+class ToolConfirmRequest(BaseModel):
+    conversation_id_str: str
+    tool_call_id: str
+    confirm: bool
