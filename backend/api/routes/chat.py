@@ -6,7 +6,8 @@ from langchain_core.messages import AIMessage, ToolMessage
 from sqlalchemy.orm import Session
 from typing import Any
 
-from agents.agent_core import tool_map, run_agent
+from agents.agent import agents_map
+from agents.agent_core import run_agent
 from db.models import Conversation, ChatMessage
 from db.session import get_db
 from schemas.base import PageResponse
@@ -85,7 +86,7 @@ def get_history(
 @router.post("/new", response_model=ChatResponse)
 def new_chat(payload: NewChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
 
-    conversation_meta = add_new_conversation(db, "You are a helpful assistant. Be concise.", payload.user_message)
+    conversation_meta = add_new_conversation(db, payload.agent_name, payload.user_message)
 
     run_agent(
         db=db,
@@ -133,6 +134,10 @@ def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db)) -> 
     if conversation_meta.conversation.status != "pending":
         raise RuntimeError("会话状态非pending，无需确认工具调用")
 
+    agent = agents_map.get(conversation_meta.conversation.agent_name)
+    if not agent:
+        raise RuntimeError(f"非法agent类型：{conversation_meta.conversation.agent_name}")
+
     # 已调用工具数量，用于和ai请求的工具调用数量做比较，确认是否所有工具调用都已处理
     tool_called_num = 0
 
@@ -150,7 +155,7 @@ def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db)) -> 
             if not payload.confirm:
                 tool_status, tool_result = ToolStatus.BLOCKED, "用户拒绝了此操作"
             else:
-                tool_status, tool_result = execute_tool(tool_call["name"], tool_call["args"], tool_map, True)   # TODO 暂时使用agent_core中的tool_map，后续根据不同的agent带入不同的tool_map
+                tool_status, tool_result = execute_tool(tool_call["name"], tool_call["args"], agent.tool_map, True)
 
             # 将结果包装进 ToolMessage
             conversation_meta.add_new_message(db, ToolMessage(

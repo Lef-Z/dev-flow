@@ -1,22 +1,16 @@
 # Agent核心运行文件
-import uuid
-
 from collections.abc import Iterator
 
 from langchain_core.globals import set_debug
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage, AIMessageChunk
-from langchain_core.tools import BaseTool
 
 from sqlalchemy.orm import Session
 
+from agents.agent import agents_map
 from llm import BaseLLM, CANNBOT
-from services.conversation import ConversationMeta, add_new_conversation, get_session_history
-from tools.base_tools import base_tools
+from services.conversation import ConversationMeta
 from tools.tool_executor import ToolStatus, execute_tool
 
-
-tools: list[BaseTool] = base_tools
-tool_map = {tool.name: tool for tool in tools}
 
 # ==================== 流式 chunk 收集 ====================
 
@@ -66,6 +60,10 @@ def run_agent(
     if conversation_meta.conversation.status != "active":
         raise RuntimeError("会话状态非active，不可新增消息")
 
+    agent = agents_map.get(conversation_meta.conversation.agent_name)
+    if not agent:
+        raise RuntimeError(f"非法agent类型：{conversation_meta.conversation.agent_name}")
+
     # 加入最新用户输入
     if user_message:
         conversation_meta.add_new_message(db, HumanMessage(content=user_message))
@@ -81,7 +79,7 @@ def run_agent(
         llm: BaseLLM = BaseLLM()
 
     # 绑定tools
-    llm_with_tools = llm.get_llm().bind_tools(tools)
+    llm_with_tools = llm.get_llm().bind_tools(list(agent.tool_map.values()))
 
     # 部分模型对Message有要求，需要转换
     conversation_meta.messages = llm.trans_messages(conversation_meta.messages)
@@ -104,7 +102,7 @@ def run_agent(
 
         for tool_call in response.tool_calls:
             # 工具执行
-            tool_status, tool_result = execute_tool(tool_call["name"], tool_call["args"], tool_map)
+            tool_status, tool_result = execute_tool(tool_call["name"], tool_call["args"], agent.tool_map)
 
             if tool_status == ToolStatus.PENDING:
                 pending = True

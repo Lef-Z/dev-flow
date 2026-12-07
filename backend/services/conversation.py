@@ -9,6 +9,7 @@ from langchain_core.messages import (
 
 from sqlalchemy.orm import Session
 
+from agents.agent import agents_map
 from db.models import Conversation, ChatMessage
 from schemas.chat import ChatMessageSchema, ToolCallSchema
 
@@ -40,15 +41,20 @@ class ConversationMeta():
 
 def add_new_conversation(
         db: Session,
-        system_message: str,
+        agent_name: str,
         user_message: str
     ) -> ConversationMeta:
-    conversation = Conversation(title=user_message[:300])
+
+    agent = agents_map.get(agent_name)
+    if not agent:
+        raise RuntimeError(f"非法agent类型：{agent_name}")
+
+    conversation = Conversation(title=user_message[:300], agent_name=agent_name)
     db.add(conversation)
     db.flush()
 
     conversation_meta = ConversationMeta(conversation=conversation)
-    conversation_meta.add_new_message(db, SystemMessage(content=system_message))
+    conversation_meta.add_new_message(db, SystemMessage(content=agent.system_prompt))
 
     return conversation_meta
 

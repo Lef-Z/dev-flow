@@ -32,6 +32,7 @@ class ChatMessageSchema(BaseModel):
     created_at: datetime
 
 class NewChatRequest(BaseModel):
+    agent_name: str = "base"
     user_message: str   # 新对话user_message为必填
     provider: str = "cannbot"
 

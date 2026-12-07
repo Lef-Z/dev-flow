@@ -16,6 +16,7 @@ class Conversation(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     title: Mapped[str] = mapped_column(String(300), default="默认会话")  # 会话标题，与原始消息正文分开
     status: Mapped[str] = mapped_column(String(80), default="active", index=True)  # 会话生命周期状态
+    agent_name: Mapped[str] = mapped_column(String(80), default="base", index=True)  # 对话使用的agent
     message_count: Mapped[int] = mapped_column(Integer, default=0)  # 维护的消息计数，不是 token 总量
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), index=True)
