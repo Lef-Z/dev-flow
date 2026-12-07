@@ -84,11 +84,11 @@ def get_history(
 
 # 对话接口，新建对话
 @router.post("/new", response_model=ChatResponse)
-def new_chat(payload: NewChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+async def new_chat(payload: NewChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
 
     conversation_meta = add_new_conversation(db, payload.agent_name, payload.user_message)
 
-    run_agent(
+    await run_agent(
         db=db,
         user_message=payload.user_message,
         conversation_meta=conversation_meta,
@@ -104,13 +104,13 @@ def new_chat(payload: NewChatRequest, db: Session = Depends(get_db)) -> dict[str
 
 # 对话接口，继续已有对话
 @router.post("", response_model=ChatResponse)
-def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+async def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
 
     conversation_meta = get_session_history(db, utils.uuid_or_none(payload.conversation_id_str))
     if not conversation_meta:
         raise HTTPException(status_code=404, detail="未找到指定对话。")
 
-    run_agent(
+    await run_agent(
         db=db,
         user_message=payload.user_message,
         conversation_meta=conversation_meta,
@@ -126,7 +126,7 @@ def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
 
 # 工具确认接口，用户确认同意或拒绝调用工具
 @router.post("/toolConfirm", response_model=ToolCallSchema)
-def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
     conversation_meta = get_session_history(db, utils.uuid_or_none(payload.conversation_id_str))
     if not conversation_meta:
         raise HTTPException(status_code=404, detail="未找到指定对话。")
@@ -155,7 +155,7 @@ def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db)) -> 
             if not payload.confirm:
                 tool_status, tool_result = ToolStatus.BLOCKED, "用户拒绝了此操作"
             else:
-                tool_status, tool_result = execute_tool(tool_call["name"], tool_call["args"], agent.tool_map, True)
+                tool_status, tool_result = await execute_tool(tool_call["name"], tool_call["args"], agent.tool_map, True)
 
             # 将结果包装进 ToolMessage
             conversation_meta.add_new_message(db, ToolMessage(

@@ -1,5 +1,5 @@
 # Agent核心运行文件
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 
 from langchain_core.globals import set_debug
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage, AIMessageChunk
@@ -14,7 +14,7 @@ from tools.tool_executor import ToolStatus, execute_tool
 
 # ==================== 流式 chunk 收集 ====================
 
-def _collect_stream(stream: Iterator[AIMessage]) -> AIMessageChunk:
+async def _collect_stream(stream: AsyncIterator[AIMessage]) -> AIMessageChunk | None:
     """
     从流式 chunk 中收集完整的文字内容和工具调用。
 
@@ -26,7 +26,7 @@ def _collect_stream(stream: Iterator[AIMessage]) -> AIMessageChunk:
     gathered_chunk: AIMessageChunk | None = None
     first_chunk = True
 
-    for chunk in stream:
+    async for chunk in stream:
         # 关键点：用 + 号累加 chunk，LangChain 会自动拼接 content 和 tool_call_chunks
         gathered_chunk = chunk if gathered_chunk is None else gathered_chunk + chunk
 
@@ -45,7 +45,7 @@ def _collect_stream(stream: Iterator[AIMessage]) -> AIMessageChunk:
     return gathered_chunk
 
 
-def run_agent(
+async def run_agent(
         db: Session,
         user_message: str | None,
         conversation_meta: ConversationMeta,
@@ -88,7 +88,9 @@ def run_agent(
     # 每轮只有两种结果：模型直接回答，或要求执行一个/多个工具。
     for _ in range(max_iterations):
         # 流式输出，文字回答逐字打印
-        response = _collect_stream(llm_with_tools.stream(conversation_meta.messages))
+        response = await _collect_stream(llm_with_tools.astream(conversation_meta.messages))
+        if not response:
+            raise RuntimeError("大模型返回为空，请检查")
 
         # 必须先保存 assistant 消息，其中包含模型发出的 tool_call_id。
         conversation_meta.add_new_message(db, response)
@@ -102,7 +104,7 @@ def run_agent(
 
         for tool_call in response.tool_calls:
             # 工具执行
-            tool_status, tool_result = execute_tool(tool_call["name"], tool_call["args"], agent.tool_map)
+            tool_status, tool_result = await execute_tool(tool_call["name"], tool_call["args"], agent.tool_map)
 
             if tool_status == ToolStatus.PENDING:
                 pending = True

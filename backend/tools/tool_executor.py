@@ -78,7 +78,7 @@ def _need_confirm(tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
     return True, "待用户确认"
 
 
-def execute_tool(
+async def execute_tool(
         tool_name: str,
         args: dict[str, Any],
         tool_map: dict[str, BaseTool],
@@ -109,7 +109,7 @@ def execute_tool(
     if selected_tool:
         # 直接将大模型解析出的字典参数传给工具进行调用
         # LangChain 的 tool.invoke() 会自动将字典解包并匹配对应的形参
-        result = selected_tool.invoke(args)
+        result = await selected_tool.ainvoke(args)
     else:
         result = f"Error: Tool {tool_name} not found."
         return ToolStatus.BLOCKED, result
