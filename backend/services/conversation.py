@@ -111,7 +111,7 @@ def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSche
                 content=message.text,
                 tool_calls=[
                     ToolCallSchema(
-                        id=tool_call["id"], # 反序列化后的tool_call是dict，所以只能用get，下同
+                        id=tool_call["id"] or "",
                         name=tool_call["name"],
                         args=tool_call["args"],
                         status="pending"
