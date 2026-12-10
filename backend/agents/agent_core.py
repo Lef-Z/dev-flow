@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 
 from langchain_core.globals import set_debug
 from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, AIMessage, ToolMessage, AIMessageChunk
+from langchain_core.messages import _message_from_dict
 
 from sqlalchemy.orm import Session
 
@@ -79,40 +80,60 @@ def _format_single_message(message: BaseMessage) -> str:
 
 async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm: BaseLLM) -> tuple[bool, str]:
     """把较旧的对话压成摘要，同时保留 system 指令和最近交互。"""
+    conversation = conversation_meta.conversation
+
     # 已压缩过的对话在新的AIMessage加入之前不允许重复压缩
-    if conversation_meta.conversation.recent_compact:
+    if conversation.recent_compact:
         return False, "近期已压缩过，请勿重复压缩"
 
-    messages = conversation_meta.messages
+    # 压缩范围只认数据库里真实存在的行：内存消息列表可能包含 summary
+    # 合成的摘要消息，它没有对应的数据库行，不能参与行数计算。
+    db_messages = (
+        db.query(ChatMessage)
+        .filter(
+            ChatMessage.conversation_id == conversation.id,
+            ChatMessage.in_context == True,
+            ChatMessage.index > 0   # 滤除最前面的system指令
+        )
+        .order_by(ChatMessage.index)
+        .all()
+    )
+    if not db_messages:
+        return False, "没有可压缩的消息"
+
+    messages = [_message_from_dict(chat_message.payload) for chat_message in db_messages]
     messages_len = len(messages)
     print(f"\n[Compact] {messages_len} 条消息 → 压缩中...")
 
     # 如果消息数量在小于KEEP_RECENT的情况下就触发压缩了，则只保留最近一条
-    keep = KEEP_RECENT if messages_len > KEEP_RECENT + 1 else 1
+    keep = KEEP_RECENT if messages_len > KEEP_RECENT else 1
     # 把tool执行和前面带有tool_calls的AIMessage一起保留
     while keep < messages_len and isinstance(messages[-keep], ToolMessage):
         keep += 1
 
-    # system 指令不能被摘要改写；近期消息保留原文以维持当前任务细节。
-    system_msg = messages[0]
     # 如果除了system_msg之外的消息都在保留范围内，则所有消息都当做旧消息进行压缩
-    if keep < messages_len - 1:
-        old_messages = messages[1:-keep]
+    if keep < messages_len:
+        old_db_messages = db_messages[:-keep]
+        old_messages = messages[:-keep]
         recent_messages = messages[-keep:]
     else:
-        old_messages = messages[1:]
+        old_db_messages = db_messages
+        old_messages = messages
         recent_messages = []
 
     # 拼接待压缩信息
     old_text = "<messages_to_compress>\n"
+    # 上一轮的摘要不是数据库行，只作为文本并入本轮压缩
+    if conversation.context_summary:
+        old_text += conversation.context_summary + "\n"
     for message in old_messages:
         old_text += _format_single_message(message)
     old_text += "</messages_to_compress>"
 
     # 压缩本身也是一次 LLM 调用：用更短的摘要换取后续轮次的空间。
-    agent = agents_map.get(conversation_meta.conversation.agent_name)
+    agent = agents_map.get(conversation.agent_name)
     if not agent:
-        raise RuntimeError(f"非法agent类型：{conversation_meta.conversation.agent_name}")
+        raise RuntimeError(f"非法agent类型：{conversation.agent_name}")
 
     summary = (await llm.get_llm().ainvoke([
         SystemMessage(content=agent.compact_prompt),
@@ -120,29 +141,19 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
     ])).text
     print(f"[Compact] {len(old_messages)} 条旧消息 → 1 条摘要 (保留最近 {len(recent_messages)} 条)\n")
 
+    # system 指令不能被摘要改写；近期消息保留原文以维持当前任务细节。
     conversation_meta.messages = [
-        system_msg,
+        conversation_meta.messages[0],
         HumanMessage(content=summary),
         *recent_messages,
     ]
 
-    # 表里数据整理
-    conversation_meta.conversation.recent_compact = True
-    conversation_meta.conversation.context_summary = summary
-
-    chat_messages = (
-        db.query(ChatMessage)
-        .filter(
-            ChatMessage.conversation_id == conversation_meta.conversation.id,
-            ChatMessage.in_context == True,
-            ChatMessage.index > 0   # 滤除最前面的system指令
-        )
-        .order_by(ChatMessage.index)
-        .limit(len(old_messages))
-        .all()
-    )
-    for chat_message in chat_messages:
+    # 只标记本次真正压缩掉的行
+    for chat_message in old_db_messages:
         chat_message.in_context = False
+
+    conversation.recent_compact = True
+    conversation.context_summary = summary
 
     db.commit()
     return True, "已成功压缩"
