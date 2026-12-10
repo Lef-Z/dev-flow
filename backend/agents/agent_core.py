@@ -153,7 +153,7 @@ async def run_agent(
         user_message: str | None,
         conversation_meta: ConversationMeta,
         provider: str = "cannbot",
-        max_iterations: int = 5,
+        max_iterations: int = 20,
         debug: bool = False
     ) -> None:
     # 是否开启debug
