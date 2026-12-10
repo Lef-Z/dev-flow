@@ -1,15 +1,25 @@
 # 基础工具定义
 import glob as glob_module
+import locale
 import os
 import subprocess
 
 from langchain_core.tools import tool, BaseTool
 
+
+def _decode_output(data: bytes) -> str:
+    """命令输出编码不固定：优先按 UTF-8 解码，失败时回退到系统本地编码（如中文 Windows 的 GBK）。"""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode(locale.getpreferredencoding(False), errors="replace")
+
+
 @tool
 def read(path: str, offset: int | None = None, limit: int | None = None) -> str:
     """Read file with line numbers"""
     try:
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             lines = f.readlines()
         start = offset if offset else 0
         end = start + limit if limit else len(lines)
@@ -26,7 +36,7 @@ def write(path: str, content: str) -> str:
         os.makedirs(
             os.path.dirname(path) if os.path.dirname(path) else ".", exist_ok=True
         )
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(content)
         return f"Successfully wrote to {path}"
     except Exception as e:
@@ -36,11 +46,11 @@ def write(path: str, content: str) -> str:
 def edit(path: str, old_string: str, new_string: str) -> str:
     """Replace a unique string in file"""
     try:
-        with open(path, "r") as f:
+        with open(path, "r", encoding="utf-8") as f:
             content = f.read()
         if content.count(old_string) != 1:
             return f"Error: old_string must appear exactly once (found {content.count(old_string)})"
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8") as f:
             f.write(content.replace(old_string, new_string))
         return f"Successfully edited {path}"
     except Exception as e:
@@ -54,10 +64,10 @@ def grep(pattern: str, path: str = ".") -> str:
             f"grep -rn '{pattern}' {path}",
             shell=True,
             capture_output=True,
-            text=True,
             timeout=30,
         )
-        return result.stdout if result.stdout else "No matches found"
+        output = _decode_output(result.stdout)
+        return output if output else "No matches found"
     except Exception as e:
         return f"Error: {str(e)}"
 
@@ -79,9 +89,9 @@ def bash(command: str) -> str:
     """Run shell command"""
     try:
         result = subprocess.run(
-            command, shell=True, capture_output=True, text=True, timeout=30
+            command, shell=True, capture_output=True, timeout=30
         )
-        return result.stdout + result.stderr
+        return _decode_output(result.stdout) + _decode_output(result.stderr)
     except subprocess.TimeoutExpired:
         return "Error: 命令执行超时（30秒）"
     except Exception as e:
