@@ -50,3 +50,11 @@ class ToolConfirmRequest(BaseModel):
     conversation_id_str: str
     tool_call_id: str
     confirm: bool
+
+class CompactRequest(BaseModel):
+    conversation_id_str: str
+    provider: str = "cannbot"
+
+class CompactResponse(BaseModel):
+    result: bool
+    reason: str

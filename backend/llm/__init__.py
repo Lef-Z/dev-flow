@@ -5,3 +5,9 @@ __all__ = [
     "BaseLLM",
     "CANNBOT",
 ]
+
+def get_llm(provider: str) -> BaseLLM:
+    if provider == "cannbot":
+        return CANNBOT()
+
+    return BaseLLM()

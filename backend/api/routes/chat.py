@@ -7,11 +7,17 @@ from sqlalchemy.orm import Session
 from typing import Any
 
 from agents.agent import agents_map
-from agents.agent_core import run_agent
+from agents.agent_core import KEEP_RECENT, get_total_tokens, compact_messages, run_agent
 from db.models import Conversation, ChatMessage
 from db.session import get_db
+from llm import get_llm
 from schemas.base import PageResponse
-from schemas.chat import ToolCallSchema, ConversationSchema, NewChatRequest, ChatRequest, ChatResponse, ToolConfirmRequest
+from schemas.chat import (
+    ToolCallSchema, ConversationSchema,
+    NewChatRequest, ChatRequest, ChatResponse,
+    ToolConfirmRequest,
+    CompactRequest, CompactResponse
+)
 from services.conversation import add_new_conversation, get_session_history, messages_to_schema
 from tools.tool_executor import ToolStatus, execute_tool
 
@@ -196,3 +202,21 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
             raise RuntimeError("会话状态出错，异常处于pending状态")
 
     raise RuntimeError("会话状态出错，异常处于pending状态")
+
+
+# 对话压缩接口，压缩对应对话历史。返回True说明成功进行压缩，返回false说明未达到条件，没有压缩
+@router.post("/compact", response_model=CompactResponse)
+async def compact(payload: CompactRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    conversation_meta = get_session_history(db, utils.uuid_or_none(payload.conversation_id_str))
+    if not conversation_meta:
+        raise HTTPException(status_code=404, detail="未找到指定对话。")
+
+    if len(conversation_meta.messages) < (KEEP_RECENT + 1):
+        return {"result": False, "reason": "消息数过少，未执行压缩"}
+
+    tokens = get_total_tokens(next((x for x in reversed(conversation_meta.messages) if isinstance(x, AIMessage)), None))
+    if tokens < 1000:
+        return {"result": False, "reason": "token数过少，未执行压缩"}
+
+    result, reason = await compact_messages(db, conversation_meta, get_llm(payload.provider))
+    return {"result": result, "reason": reason}

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from agents.agent import agents_map
 from db.models import ChatMessage
-from llm import BaseLLM, CANNBOT
+from llm import BaseLLM, get_llm
 from services.conversation import ConversationMeta
 from tools.tool_executor import ToolStatus, execute_tool
 
@@ -51,7 +51,7 @@ async def _collect_stream(stream: AsyncIterator[AIMessage]) -> AIMessageChunk | 
     return gathered_chunk
 
 
-def _get_total_tokens(ai_message: AIMessage | None) -> int:
+def get_total_tokens(ai_message: AIMessage | None) -> int:
     if not ai_message:
         return 0    # 没有AIMessage类型说明还没有大模型调用，当前上下文token视为0
 
@@ -77,8 +77,12 @@ def _format_single_message(message: BaseMessage) -> str:
     return f"[{message.type}]: {message.text}\n"
 
 
-async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm: BaseLLM, compact_prompt: str) -> None:
+async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm: BaseLLM) -> tuple[bool, str]:
     """把较旧的对话压成摘要，同时保留 system 指令和最近交互。"""
+    # 已压缩过的对话在新的AIMessage加入之前不允许重复压缩
+    if conversation_meta.conversation.recent_compact:
+        return False, "近期已压缩过，请勿重复压缩"
+
     messages = conversation_meta.messages
     messages_len = len(messages)
     print(f"\n[Compact] {messages_len} 条消息 → 压缩中...")
@@ -106,8 +110,12 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
     old_text += "</messages_to_compress>"
 
     # 压缩本身也是一次 LLM 调用：用更短的摘要换取后续轮次的空间。
+    agent = agents_map.get(conversation_meta.conversation.agent_name)
+    if not agent:
+        raise RuntimeError(f"非法agent类型：{conversation_meta.conversation.agent_name}")
+
     summary = (await llm.get_llm().ainvoke(llm.trans_messages([
-        SystemMessage(content=compact_prompt),
+        SystemMessage(content=agent.compact_prompt),
         HumanMessage(content=old_text)
     ]))).text
     print(f"[Compact] {len(old_messages)} 条旧消息 → 1 条摘要 (保留最近 {len(recent_messages)} 条)\n")
@@ -119,6 +127,7 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
     ]
 
     # 表里数据整理
+    conversation_meta.conversation.recent_compact = True
     conversation_meta.conversation.context_summary = summary
 
     chat_messages = (
@@ -136,6 +145,7 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
         chat_message.in_context = False
 
     db.commit()
+    return True, "已成功压缩"
 
 
 async def run_agent(
@@ -165,13 +175,10 @@ async def run_agent(
     if isinstance(conversation_meta.messages[-1], AIMessage):
         return
 
-    tokens = _get_total_tokens(next((x for x in reversed(conversation_meta.messages) if isinstance(x, AIMessage)), None))
+    tokens = get_total_tokens(next((x for x in reversed(conversation_meta.messages) if isinstance(x, AIMessage)), None))
 
     # 选取provider
-    if provider == "cannbot":
-        llm: BaseLLM = CANNBOT()
-    else:
-        llm: BaseLLM = BaseLLM()
+    llm = get_llm(provider)
 
     # 绑定tools
     llm_with_tools = llm.get_llm().bind_tools(list(agent.tool_map.values()))
@@ -184,7 +191,7 @@ async def run_agent(
     for _ in range(max_iterations):
         # 两个要求只要达到一个就触发上下文压缩
         if tokens > TOKEN_COMPACT_THRESHOLD or len(conversation_meta.messages) > MESSAGE_COMPACT_THRESHOLD:
-            await compact_messages(db, conversation_meta, llm, agent.compact_prompt)
+            await compact_messages(db, conversation_meta, llm)
 
         # 流式输出，文字回答逐字打印
         response = await _collect_stream(llm_with_tools.astream(conversation_meta.messages))
@@ -193,8 +200,10 @@ async def run_agent(
 
         # 必须先保存 assistant 消息，其中包含模型发出的 tool_call_id。
         conversation_meta.add_new_message(db, response)
+        # 有新增的AIMessage，允许再被压缩
+        conversation_meta.conversation.recent_compact = False
         # 更新token数
-        tokens = _get_total_tokens(response)
+        tokens = get_total_tokens(response)
 
         # 没有工具调用，说明模型认为任务已经完成。
         if not response.tool_calls:
