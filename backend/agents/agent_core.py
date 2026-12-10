@@ -114,10 +114,10 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
     if not agent:
         raise RuntimeError(f"非法agent类型：{conversation_meta.conversation.agent_name}")
 
-    summary = (await llm.get_llm().ainvoke(llm.trans_messages([
+    summary = (await llm.get_llm().ainvoke([
         SystemMessage(content=agent.compact_prompt),
         HumanMessage(content=old_text)
-    ]))).text
+    ])).text
     print(f"[Compact] {len(old_messages)} 条旧消息 → 1 条摘要 (保留最近 {len(recent_messages)} 条)\n")
 
     conversation_meta.messages = [
@@ -182,9 +182,6 @@ async def run_agent(
 
     # 绑定tools
     llm_with_tools = llm.get_llm().bind_tools(list(agent.tool_map.values()))
-
-    # 部分模型对Message有要求，需要转换
-    conversation_meta.messages = llm.trans_messages(conversation_meta.messages)
 
     """运行 Agent，直到模型直接回答，或达到最大循环次数。"""
     # 每轮只有两种结果：模型直接回答，或要求执行一个/多个工具。

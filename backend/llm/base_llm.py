@@ -25,7 +25,3 @@ class BaseLLM:
             temperature=temperature,           # 生成温度
             max_completion_tokens=max_tokens            # 最大输出 token 数
         )
-
-    # 部分模型对发送的Message有要求，留转换接口
-    def trans_messages(self, messages: list[BaseMessage]) -> list[BaseMessage]:
-        return messages
