@@ -28,6 +28,7 @@ class ConversationMeta():
     
         chatMessage = ChatMessage(
             conversation_id=self.conversation.id,
+            type=message.type,
             index=self.conversation.message_count,
             payload=message_to_dict(message)
         )

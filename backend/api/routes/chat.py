@@ -53,7 +53,7 @@ def get_conversation_list(
 def get_history(
     conversation_id_str: str,
     limit: int = Query(default=100, ge=1, le=500),
-    offset: int = -1,
+    offset: int = 0,
     db: Session = Depends(get_db)
 ) -> dict[str, Any]:
     conversation_id = utils.uuid_or_none(conversation_id_str)
@@ -64,11 +64,28 @@ def get_history(
     if not conversation:
         raise HTTPException(status_code=404, detail="未找到指定对话。")
 
+    # 根据offset查出来的messages有可能最前一条是ToolMessage，需要往前查找到AIMessage
+    if offset > 0:
+        first_message = (
+            db.query(ChatMessage)
+            .filter(
+                ChatMessage.conversation_id == conversation_id,
+                ChatMessage.index <= offset,
+                ChatMessage.type != "tool"
+            )
+            .order_by(ChatMessage.index.desc())
+            .first()
+        )
+        if first_message:
+            offset = first_message.index
+        else:
+            raise RuntimeError(f"会话记录出错，请检查")
+
     chat_messages = (
         db.query(ChatMessage)
         .filter(
             ChatMessage.conversation_id == conversation_id,
-            ChatMessage.index > offset
+            ChatMessage.index >= offset
         )
         .order_by(ChatMessage.index)
         .limit(limit)
