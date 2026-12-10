@@ -74,7 +74,10 @@ def get_session_history(
 
     chat_messages = (
         db.query(ChatMessage)
-        .filter(ChatMessage.conversation_id == conversation_id)
+        .filter(
+            ChatMessage.conversation_id == conversation_id,
+            ChatMessage.in_context == True
+        )
         .order_by(ChatMessage.index)
         .all()
     )
@@ -82,8 +85,13 @@ def get_session_history(
     return ConversationMeta(
         conversation=conversation,
         messages=[
-            _message_from_dict(chat_message.payload)
-            for chat_message in chat_messages
+            _message_from_dict(chat_message.payload) for chat_message in chat_messages
+        ]
+        if not conversation.context_summary else
+        [
+            _message_from_dict(chat_messages[0].payload),
+            HumanMessage(content=conversation.context_summary),
+            *(_message_from_dict(chat_message.payload) for chat_message in chat_messages[1:])
         ]
     )
 
