@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from agents.agent import agents_map
 from db.models import ChatMessage
 from llm import BaseLLM, get_llm
+from schemas.exceptions import ConversationStatusError, InvalidAgentError
 from services.conversation import ConversationMeta
 from tools.tool_executor import ToolStatus, execute_tool
 
@@ -133,7 +134,7 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
     # 压缩本身也是一次 LLM 调用：用更短的摘要换取后续轮次的空间。
     agent = agents_map.get(conversation.agent_name)
     if not agent:
-        raise RuntimeError(f"非法agent类型：{conversation.agent_name}")
+        raise InvalidAgentError(conversation.agent_name)
 
     # 摘要要求高密度、字面精确，输出不应过长，单独给一个较小的上限
     summary = (await llm.get_llm(max_tokens=2048).ainvoke([
@@ -173,11 +174,11 @@ async def run_agent(
         set_debug(True)
 
     if conversation_meta.conversation.status != "active":
-        raise RuntimeError("会话状态非active，不可新增消息")
+        raise ConversationStatusError("会话状态非active，不可新增消息")
 
     agent = agents_map.get(conversation_meta.conversation.agent_name)
     if not agent:
-        raise RuntimeError(f"非法agent类型：{conversation_meta.conversation.agent_name}")
+        raise InvalidAgentError(conversation_meta.conversation.agent_name)
 
     # 加入最新用户输入
     if user_message:

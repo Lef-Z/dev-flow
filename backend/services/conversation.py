@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from agents.agent import agents_map
 from db.models import Conversation, ChatMessage
+from schemas.exceptions import InvalidAgentError
 from schemas.chat import ChatMessageSchema, ToolCallSchema
 
 
@@ -48,7 +49,7 @@ def add_new_conversation(
 
     agent = agents_map.get(agent_name)
     if not agent:
-        raise RuntimeError(f"非法agent类型：{agent_name}")
+        raise InvalidAgentError(agent_name)
 
     conversation = Conversation(title=user_message[:300], agent_name=agent_name)
     db.add(conversation)

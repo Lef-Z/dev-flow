@@ -1,0 +1,29 @@
+from fastapi import HTTPException
+
+
+class ConversationNotFoundError(HTTPException):
+    """指定对话不存在"""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=404, detail="未找到指定对话。")
+
+
+class ConversationStatusError(HTTPException):
+    """会话状态与当前操作不匹配"""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(status_code=409, detail=detail)
+
+
+class ToolConfirmError(HTTPException):
+    """工具确认参数不合法或与当前会话状态冲突"""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(status_code=400, detail=detail)
+
+
+class InvalidAgentError(HTTPException):
+    """agent_name 不在注册表中"""
+
+    def __init__(self, agent_name: str) -> None:
+        super().__init__(status_code=400, detail=f"非法agent类型：{agent_name}")

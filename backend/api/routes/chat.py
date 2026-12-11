@@ -18,6 +18,9 @@ from schemas.chat import (
     ToolConfirmRequest,
     CompactRequest, CompactResponse
 )
+from schemas.exceptions import (
+    ConversationNotFoundError, ConversationStatusError, ToolConfirmError, InvalidAgentError
+)
 from services.conversation import add_new_conversation, get_session_history, messages_to_schema
 from tools.tool_executor import ToolStatus, execute_tool
 
@@ -64,11 +67,11 @@ def get_history(
 ) -> dict[str, Any]:
     conversation_id = utils.uuid_or_none(conversation_id_str)
     if not conversation_id:
-        raise HTTPException(status_code=404, detail="未找到指定对话。")
+        raise ConversationNotFoundError()
 
     conversation = db.get(Conversation, conversation_id)
     if not conversation:
-        raise HTTPException(status_code=404, detail="未找到指定对话。")
+        raise ConversationNotFoundError()
 
     # 根据offset查出来的messages有可能最前一条是ToolMessage，需要往前查找到AIMessage
     if offset > 0:
@@ -85,7 +88,9 @@ def get_history(
         if first_message:
             offset = first_message.index
         else:
-            raise RuntimeError(f"会话记录出错，请检查")
+            # 正常会话的 index 0 一定是system消息，offset > 0 时向前回溯必然能查到非tool消息。
+            # 查不到说明会话数据已损坏，属于服务端错误，交由全局异常处理器返回500并记录日志
+            raise RuntimeError(f"会话数据损坏：conversation_id={conversation_id} 在 offset={offset} 之前不存在任何非tool消息")
 
     chat_messages = (
         db.query(ChatMessage)
@@ -152,14 +157,14 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str,
 async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
     conversation_meta = get_session_history(db, utils.uuid_or_none(payload.conversation_id_str))
     if not conversation_meta:
-        raise HTTPException(status_code=404, detail="未找到指定对话。")
+        raise ConversationNotFoundError()
 
     if conversation_meta.conversation.status != "pending":
-        raise RuntimeError("会话状态非pending，无需确认工具调用")
+        raise ConversationStatusError("会话状态非pending，无需确认工具调用")
 
     agent = agents_map.get(conversation_meta.conversation.agent_name)
     if not agent:
-        raise RuntimeError(f"非法agent类型：{conversation_meta.conversation.agent_name}")
+        raise InvalidAgentError(conversation_meta.conversation.agent_name)
 
     # 已调用工具数量，用于和ai请求的工具调用数量做比较，确认是否所有工具调用都已处理
     tool_called_num = 0
@@ -167,13 +172,13 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
     for message in reversed(conversation_meta.messages):
         if isinstance(message, ToolMessage):
             if message.tool_call_id == payload.tool_call_id:
-                raise RuntimeError("工具已确认过，无需再次确认")
+                raise ToolConfirmError("工具已确认过，无需再次确认")
             tool_called_num += 1
 
         elif isinstance(message, AIMessage):
             tool_call = next((x for x in message.tool_calls if x["id"] == payload.tool_call_id), None)
             if not tool_call:
-                raise RuntimeError("错误的tool_call_id，请检查")
+                raise ToolConfirmError("错误的tool_call_id，请检查")
 
             if not payload.confirm:
                 tool_status, tool_result = ToolStatus.BLOCKED, "用户拒绝了此操作"
@@ -199,9 +204,9 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
                 "tool_result": tool_result
             }
         else:
-            raise RuntimeError("会话状态出错，异常处于pending状态")
+            raise ConversationStatusError("会话状态出错，异常处于pending状态")
 
-    raise RuntimeError("会话状态出错，异常处于pending状态")
+    raise ConversationStatusError("会话状态出错，异常处于pending状态")
 
 
 # 对话压缩接口，压缩对应对话历史。返回True说明成功进行压缩，返回false说明未达到条件，没有压缩
@@ -209,7 +214,7 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
 async def compact(payload: CompactRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
     conversation_meta = get_session_history(db, utils.uuid_or_none(payload.conversation_id_str))
     if not conversation_meta:
-        raise HTTPException(status_code=404, detail="未找到指定对话。")
+        raise ConversationNotFoundError()
 
     if len(conversation_meta.messages) < (KEEP_RECENT + 1):
         return {"result": False, "reason": "消息数过少，未执行压缩"}
