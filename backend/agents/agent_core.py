@@ -135,7 +135,8 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
     if not agent:
         raise RuntimeError(f"非法agent类型：{conversation.agent_name}")
 
-    summary = (await llm.get_llm().ainvoke([
+    # 摘要要求高密度、字面精确，输出不应过长，单独给一个较小的上限
+    summary = (await llm.get_llm(max_tokens=2048).ainvoke([
         SystemMessage(content=agent.compact_prompt),
         HumanMessage(content=old_text)
     ])).text
@@ -213,8 +214,25 @@ async def run_agent(
         # 更新token数
         tokens = get_total_tokens(response)
 
-        # 没有工具调用，说明模型认为任务已经完成。
+        # 工具调用参数非法（如JSON被截断）时不会进入tool_calls。
+        # 无论是否同时存在合法调用，都需要把错误回传给模型：否则模型不知道这些调用
+        # 已经失败，且下一轮请求会缺少这些tool_call对应的结果，严格的接口会直接报错
+        if response.invalid_tool_calls:
+            print(f"检测到 {len(response.invalid_tool_calls)} 个非法工具调用")
+            for invalid_tool_call in response.invalid_tool_calls:
+                error_detail = invalid_tool_call.get("error") or "工具调用参数无法解析"
+                print(f"  - 非法工具调用: {invalid_tool_call.get('name')} | {error_detail}")
+                conversation_meta.add_new_message(db, ToolMessage(
+                    content=f"Error: 工具调用参数无法解析，请重新发起这次工具调用。原因：{error_detail}",
+                    tool_call_id=invalid_tool_call.get("id") or "",
+                    status="error"
+                ))
+
+        # 没有合法工具调用：存在非法调用时继续下一轮让模型重试，否则说明任务已完成
         if not response.tool_calls:
+            if response.invalid_tool_calls:
+                continue
+
             db.commit()
             return
 

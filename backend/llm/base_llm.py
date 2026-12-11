@@ -15,7 +15,7 @@ class BaseLLM:
         if not os.getenv("OPENAI_BASE_URL"):
             raise RuntimeError("缺少OPENAI_BASE_URL")
 
-    def get_llm(self, temperature: float = 0.3, max_tokens: int = 1000) -> ChatOpenAI:
+    def get_llm(self, temperature: float = 0.3, max_tokens: int = 4096) -> ChatOpenAI:
         self._load_env()
 
         return ChatOpenAI(
