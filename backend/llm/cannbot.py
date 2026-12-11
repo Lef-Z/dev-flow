@@ -104,7 +104,8 @@ class CANNBOT(BaseLLM):
 
     def get_llm(self, temperature: float = 0.3, max_tokens: int = 4096) -> ChatOpenAI:
         # 1. 从配置取 JWT 与 VK
-        config_path = Path("config.yaml")
+        # 基于本文件位置定位配置，保证不受启动时工作目录的影响
+        config_path = Path(__file__).resolve().parent.parent / "config.yaml"
         if config_path.exists():
             with open(config_path, "r", encoding="utf-8") as f:
                 config = yaml.safe_load(f)
@@ -136,7 +137,7 @@ class CANNBOT(BaseLLM):
             config["cannbot"]["vk"]             = vk
             config["cannbot"]["allow_models"]   = allow_models
 
-            with open("config.yaml", "w", encoding="utf-8") as f:
+            with open(config_path, "w", encoding="utf-8") as f:
                 # allow_unicode=True 可以确保中文字符正常写入而不被转义为 Unicode 编码
                 yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False, width=1000)
 
