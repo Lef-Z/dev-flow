@@ -85,16 +85,17 @@ async def execute_tool(
         confirmed: bool = False
     ) -> tuple[ToolStatus, str]:
 
-    """通用工具执行: before hooks → 执行 → after hooks"""
-    # 未被用户确认的工具执行需要执行前处理，已被用户确认的工具操作可以跳过
-    if not confirmed:
-        # before hook 可以在副作用发生前阻止调用，例如危险命令。
-        for hook in before_hooks:
-            blocked, msg = hook(tool_name, args)
-            if blocked:
-                print(f"  {msg}")
-                return ToolStatus.BLOCKED, msg
+    """通用工具执行: before hooks → 确认 → 执行 → after hooks"""
+    # before hook 在副作用发生前始终执行：确认路径的参数来自数据库中的持久化记录，
+    # 不是首次校验时的那份对象，重复校验可避免参数被修改后绕过黑名单。
+    for hook in before_hooks:
+        blocked, msg = hook(tool_name, args)
+        if blocked:
+            print(f"  {msg}")
+            return ToolStatus.BLOCKED, msg
 
+    # 已被用户确认的工具操作可以跳过确认判断
+    if not confirmed:
         need_confirm, reason = _need_confirm(tool_name, args)
         if need_confirm:
             return ToolStatus.PENDING, reason
