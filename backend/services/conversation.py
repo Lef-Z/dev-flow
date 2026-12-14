@@ -1,3 +1,4 @@
+import json
 import uuid
 
 from dataclasses import dataclass, field
@@ -97,6 +98,15 @@ def get_session_history(
     )
 
 
+def stable_invalid_tool_call_id(ai_index: int, ordinal: int) -> str:
+    """为缺少id的非法工具调用生成稳定的展示层id。
+
+    同一轮AIMessage内按出现次序编号，保证唯一且可复现；仅用于ToolMessage配对和
+    前端展示，不会写回AIMessage，也不会进入发给模型的消息内容。
+    """
+    return f"invalid-{ai_index}-{ordinal}"
+
+
 def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSchema]:
     messages_schema: list[ChatMessageSchema] = []
 
@@ -114,20 +124,43 @@ def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSche
                 created_at=chat_message.created_at
             ))
         elif isinstance(message, AIMessage):
+            tool_calls_schema = [
+                ToolCallSchema(
+                    id=tool_call["id"] or "",
+                    name=tool_call["name"],
+                    args=tool_call["args"],
+                    status="pending"
+                )
+                for tool_call in message.tool_calls
+            ]
+
+            # 非法工具调用（如参数JSON被截断）也必须出现在DTO中：
+            # run_agent会为它们写入对应的ToolMessage，如果这里不映射，配对时会误判为孤儿消息
+            for ordinal, invalid_tool_call in enumerate(message.invalid_tool_calls):
+                raw_args = invalid_tool_call.get("args")
+                try:
+                    args = json.loads(raw_args, strict=False)
+                except (json.JSONDecodeError, TypeError):
+                    args = {}    # 解析失败正是它进入invalid列表的原因
+                if not isinstance(args, dict):
+                    args = {}
+
+                # 与run_agent写入ToolMessage时使用同一套id规则，保证能够配对
+                invalid_id = invalid_tool_call.get("id") or stable_invalid_tool_call_id(chat_message.index, ordinal)
+                tool_calls_schema.append(ToolCallSchema(
+                    id=invalid_id,
+                    name=invalid_tool_call.get("name") or "",
+                    args=args,
+                    status="error",
+                    tool_result=invalid_tool_call.get("error")
+                ))
+
             messages_schema.append(ChatMessageSchema(
                 conversation_id=chat_message.conversation_id,
                 index=chat_message.index,
                 type="ai",
                 content=message.text,
-                tool_calls=[
-                    ToolCallSchema(
-                        id=tool_call["id"] or "",
-                        name=tool_call["name"],
-                        args=tool_call["args"],
-                        status="pending"
-                    )
-                    for tool_call in message.tool_calls
-                ],
+                tool_calls=tool_calls_schema,
                 created_at=chat_message.created_at
             ))
         elif isinstance(message, ToolMessage):

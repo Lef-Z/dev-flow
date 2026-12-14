@@ -11,7 +11,7 @@ from agents.agent import agents_map
 from db.models import ChatMessage
 from llm import BaseLLM, get_llm
 from schemas.exceptions import ConversationStatusError, InvalidAgentError
-from services.conversation import ConversationMeta
+from services.conversation import ConversationMeta, stable_invalid_tool_call_id
 from tools.tool_executor import ToolStatus, execute_tool
 
 
@@ -220,12 +220,15 @@ async def run_agent(
         # 已经失败，且下一轮请求会缺少这些tool_call对应的结果，严格的接口会直接报错
         if response.invalid_tool_calls:
             print(f"检测到 {len(response.invalid_tool_calls)} 个非法工具调用")
-            for invalid_tool_call in response.invalid_tool_calls:
+            # 刚写入的AIMessage在会话中的index，用于给无id的非法调用生成稳定的合成id。
+            # 直接取持久化记录上的index，避免依赖message_count的推算
+            ai_index = conversation_meta.new_chat_messages[-1].index
+            for ordinal, invalid_tool_call in enumerate(response.invalid_tool_calls):
                 error_detail = invalid_tool_call.get("error") or "工具调用参数无法解析"
                 print(f"  - 非法工具调用: {invalid_tool_call.get('name')} | {error_detail}")
                 conversation_meta.add_new_message(db, ToolMessage(
                     content=f"Error: 工具调用参数无法解析，请重新发起这次工具调用。原因：{error_detail}",
-                    tool_call_id=invalid_tool_call.get("id") or "",
+                    tool_call_id=invalid_tool_call.get("id") or stable_invalid_tool_call_id(ai_index, ordinal),
                     status="error"
                 ))
 
