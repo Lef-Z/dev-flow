@@ -73,6 +73,12 @@ def get_history(
     if not conversation:
         raise ConversationNotFoundError()
 
+    # limit 基于"请求时的 offset"计数，窗口右端固定为 offset + limit - 1：
+    # 下面的向前对齐只会让左端外扩（把 ToolMessage 所属的 AIMessage 补进本页），
+    # 不会像"对齐后再数 limit 条"那样把窗口右端的消息挤出去。
+    # 这样首屏（尾部）不会丢最新消息，向上翻页的接缝也不会缺消息。
+    max_index = offset + limit - 1
+
     # 根据offset查出来的messages有可能最前一条是ToolMessage，需要往前查找到AIMessage
     if offset > 0:
         first_message = (
@@ -96,10 +102,10 @@ def get_history(
         db.query(ChatMessage)
         .filter(
             ChatMessage.conversation_id == conversation_id,
-            ChatMessage.index >= offset
+            ChatMessage.index >= offset,
+            ChatMessage.index <= max_index
         )
         .order_by(ChatMessage.index)
-        .limit(limit)
         .all()
     )
 
