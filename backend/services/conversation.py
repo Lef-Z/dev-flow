@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 
 from dataclasses import dataclass, field
@@ -14,6 +15,8 @@ from agents.agent import agents_map
 from db.models import Conversation, ChatMessage
 from schemas.exceptions import InvalidAgentError
 from schemas.chat import ChatMessageSchema, ToolCallSchema
+
+logger = logging.getLogger(__name__)
 
 
 # 一轮对话的元数据，存放对话信息、新增信息，提供各种方法
@@ -166,11 +169,22 @@ def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSche
         elif isinstance(message, ToolMessage):
             ai_message = next((x for x in reversed(messages_schema) if x.type == "ai"), None)
             if not ai_message:
-                raise RuntimeError(f"出现不符合规范的ToolMessage， id={str(message.id)}")
+                # 孤儿ToolMessage（前面没有任何AIMessage）属于数据异常：
+                # 跳过并记录日志，避免单条坏数据导致整个历史接口不可用
+                logger.warning(
+                    "跳过孤儿ToolMessage：前面不存在AIMessage，conversation_id=%s index=%s tool_call_id=%s",
+                    chat_message.conversation_id, chat_message.index, message.tool_call_id
+                )
+                continue
 
             tool_call = next((x for x in ai_message.tool_calls if x.id == message.tool_call_id), None)
             if not tool_call:
-                raise RuntimeError(f"出现不符合规范的ToolMessage， id={str(message.id)}")
+                # tool_call_id对不上（数据损坏或历史遗留），同样跳过而不是让整个接口500
+                logger.warning(
+                    "跳过无法配对的ToolMessage：tool_call_id=%s，conversation_id=%s index=%s",
+                    message.tool_call_id, chat_message.conversation_id, chat_message.index
+                )
+                continue
 
             tool_call.tool_result=message.text
             tool_call.status=message.status
