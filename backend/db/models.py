@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Boolean, JSON, DateTime, ForeignKey, Integer, String, Text, Uuid, func
+from sqlalchemy import Boolean, JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.session import Base
@@ -27,6 +27,10 @@ class Conversation(Base):
 # 持久的原始消息
 class ChatMessage(Base):
     __tablename__ = "chat_messages"
+    # 同一会话内消息序号必须唯一，作为并发写入时防止 index 重复的最后一道防线
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "index", name="uq_chat_message_conversation_index"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)  # 持久消息身份，翻页/反馈/精确回忆用它
     conversation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("conversations.id"), nullable=True, index=True)  # 隔离同仓库多段讨论
