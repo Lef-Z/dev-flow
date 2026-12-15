@@ -4,6 +4,7 @@ import http.client
 import urllib.request
 import urllib.error
 import webbrowser
+import threading
 import yaml
 
 from langchain_openai import ChatOpenAI
@@ -14,7 +15,60 @@ from llm.base_llm import BaseLLM
 BASE    = "https://cannbot.hicann.cn/gateway/compatible-mode/v1"
 APP     = "https://cannbot.hicann.cn/cannbot"
 
+# config.yaml 的读写和 token 刷新必须串行：并发刷新会互相覆盖配置文件，
+# 且部分 OAuth 服务的 refreshToken 是一次性的，重复使用会导致登录失效
+_config_lock = threading.Lock()
+
 class CANNBOT(BaseLLM):
+
+    # 配置文件路径基于本文件位置，保证不受启动时工作目录的影响
+    CONFIG_PATH = Path(__file__).resolve().parent.parent / "config.yaml"
+
+    @staticmethod
+    def _load_config() -> dict:
+        if CANNBOT.CONFIG_PATH.exists():
+            with open(CANNBOT.CONFIG_PATH, "r", encoding="utf-8") as f:
+                config = yaml.safe_load(f)
+        else:
+            config = {}
+
+        # 如果cannbot不存在，或者它的值不是字典（比如是 None），就初始化为空字典
+        if not isinstance(config.get("cannbot"), dict):
+            config["cannbot"] = {}
+
+        return config
+
+    @staticmethod
+    def _save_config(config: dict) -> None:
+        with open(CANNBOT.CONFIG_PATH, "w", encoding="utf-8") as f:
+            # allow_unicode=True 可以确保中文字符正常写入而不被转义为 Unicode 编码
+            yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False, width=1000)
+
+    def _ensure_credentials(self, config: dict) -> None:
+        """检查凭据是否齐全，缺失时刷新并写回配置文件。调用方必须持有 _config_lock。"""
+        access_token = config.get("cannbot").get("access_token")
+        vk            = config.get("cannbot").get("vk")
+        allow_models  = config.get("cannbot").get("allow_models")
+
+        # 只要有一个不存在就全都刷新
+        if not any(not x for x in (access_token, vk, allow_models)):
+            return
+
+        refresh_token = config.get("cannbot").get("refresh_token")
+        if not refresh_token:
+            access_token, refresh_token = self._oauth_login()        # 首次：走浏览器授权
+        else:
+            access_token, refresh_token = self._refresh_jwt(refresh_token)        # 以后：直接刷新
+
+        vk, allow_models = self._get_vk(access_token)
+
+        # 新值写回配置文件
+        config["cannbot"]["access_token"]   = access_token
+        config["cannbot"]["refresh_token"]  = refresh_token
+        config["cannbot"]["vk"]             = vk
+        config["cannbot"]["allow_models"]   = allow_models
+
+        self._save_config(config)
 
     # ── 首次登录：OAuth + SSE ──────────────────────────────────────
     def _listen_sse(self, state, timeout=600):
@@ -103,43 +157,16 @@ class CANNBOT(BaseLLM):
 
 
     def get_llm(self, temperature: float = 0.3, max_tokens: int = 4096) -> ChatOpenAI:
-        # 1. 从配置取 JWT 与 VK
-        # 基于本文件位置定位配置，保证不受启动时工作目录的影响
-        config_path = Path(__file__).resolve().parent.parent / "config.yaml"
-        if config_path.exists():
-            with open(config_path, "r", encoding="utf-8") as f:
-                config = yaml.safe_load(f)
-        else:
-            # 文件不存在时的默认配置或处理逻辑
-            config = {}
-
-        # 如果cannbot不存在，或者它的值不是字典（比如是 None），就初始化为空字典
-        if not isinstance(config.get("cannbot"), dict):
-            config["cannbot"] = {}
+        # 1. 从配置取 JWT 与 VK。读配置、刷新 token、写回配置全程持锁，
+        #    避免并发请求同时刷新、互相覆盖 config.yaml
+        with _config_lock:
+            # 拿到锁后重新读取配置：可能在等锁期间已被其他线程刷新完成
+            config = self._load_config()
+            self._ensure_credentials(config)
 
         access_token    = config.get("cannbot").get("access_token")
         vk              = config.get("cannbot").get("vk")
         allow_models    = config.get("cannbot").get("allow_models")
-
-        # 只要有一个不存在就全都刷新
-        if any(not x for x in (access_token, vk, allow_models)):
-            refresh_token = config.get("cannbot").get("refresh_token")
-            if not refresh_token:
-                access_token, refresh_token = self._oauth_login()        # 首次：走浏览器授权
-            else:
-                access_token, refresh_token = self._refresh_jwt(refresh_token)        # 以后：直接刷新
-
-            vk, allow_models = self._get_vk(access_token)
-
-            # 新值写回配置文件
-            config["cannbot"]["access_token"]   = access_token
-            config["cannbot"]["refresh_token"]  = refresh_token
-            config["cannbot"]["vk"]             = vk
-            config["cannbot"]["allow_models"]   = allow_models
-
-            with open(config_path, "w", encoding="utf-8") as f:
-                # allow_unicode=True 可以确保中文字符正常写入而不被转义为 Unicode 编码
-                yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False, width=1000)
 
         # 确保确实都获取到了
         if not access_token:

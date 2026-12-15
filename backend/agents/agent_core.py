@@ -1,4 +1,5 @@
 # Agent核心运行文件
+import asyncio
 from collections.abc import AsyncIterator
 
 from langchain_core.globals import set_debug
@@ -136,8 +137,9 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
     if not agent:
         raise InvalidAgentError(conversation.agent_name)
 
-    # 摘要要求高密度、字面精确，输出不应过长，单独给一个较小的上限
-    summary = (await llm.get_llm(max_tokens=2048).ainvoke([
+    # 摘要要求高密度、字面精确，输出不应过长，单独给一个较小的上限。
+    # get_llm 内部是同步的配置读取 / token 刷新 / 浏览器授权，放进线程池避免阻塞事件循环
+    summary = (await asyncio.to_thread(llm.get_llm, max_tokens=2048).ainvoke([
         SystemMessage(content=agent.compact_prompt),
         HumanMessage(content=old_text)
     ])).text
@@ -194,7 +196,8 @@ async def run_agent(
     llm = get_llm(provider)
 
     # 绑定tools
-    llm_with_tools = llm.get_llm().bind_tools(list(agent.tool_map.values()))
+    # get_llm() 内部是同步的配置读取 / token 刷新 / 浏览器授权，放进线程池避免阻塞事件循环
+    llm_with_tools = (await asyncio.to_thread(llm.get_llm)).bind_tools(list(agent.tool_map.values()))
 
     """运行 Agent，直到模型直接回答，或达到最大循环次数。"""
     # 每轮只有两种结果：模型直接回答，或要求执行一个/多个工具。
