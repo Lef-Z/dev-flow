@@ -15,6 +15,13 @@ class ConversationStatusError(HTTPException):
         super().__init__(status_code=409, detail=detail)
 
 
+class ConversationBusyError(HTTPException):
+    """同一会话已有请求正在处理中"""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=409, detail="该会话正在处理其他请求，请稍后再试。")
+
+
 class ToolConfirmError(HTTPException):
     """工具确认参数不合法或与当前会话状态冲突"""
 
