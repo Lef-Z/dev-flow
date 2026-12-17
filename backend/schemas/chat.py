@@ -10,6 +10,7 @@ class ConversationSchema(BaseModel):
     title: str
     status: str
     message_count: int
+    workspace: str
     created_at: datetime
     updated_at: datetime
 
@@ -33,9 +34,11 @@ class ChatMessageSchema(BaseModel):
 
 class NewChatRequest(BaseModel):
     agent_name: str = "base"
+    workspace: str   # 会话的工作目录，必须是已存在的目录
 
 class NewChatResponse(BaseModel):
     conversation_id_str: str
+    workspace: str
 
 class ChatRequest(BaseModel):
     user_message: str | None = None

@@ -7,7 +7,15 @@ import shutil
 import subprocess
 import time
 
-from langchain_core.tools import tool, BaseTool
+from langchain_core.tools import tool, BaseTool, InjectedToolArg
+from typing import Annotated
+
+from utils.workspace import resolve_workspace_path, is_path_within
+
+
+# workspace 由 execute_tool 在调用时注入，不会出现在发给模型的工具 schema 中，
+# 模型无法通过伪造该参数来绕过工作目录限制
+WorkspaceArg = Annotated[str, InjectedToolArg()]
 
 
 def _decode_bytes(data: bytes) -> str:
@@ -92,10 +100,11 @@ def _grep_with_python(pattern: str, path: str) -> str:
 
 
 @tool
-def read(path: str, offset: int | None = None, limit: int | None = None) -> str:
+def read(path: str, offset: int | None = None, limit: int | None = None, workspace: WorkspaceArg = "") -> str:
     """Read file with line numbers"""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        target = resolve_workspace_path(workspace, path)
+        with open(target, "r", encoding="utf-8") as f:
             lines = f.readlines()
         start = offset if offset else 0
         end = start + limit if limit else len(lines)
@@ -106,53 +115,62 @@ def read(path: str, offset: int | None = None, limit: int | None = None) -> str:
         return f"Error: {str(e)}"
 
 @tool
-def write(path: str, content: str) -> str:
+def write(path: str, content: str, workspace: WorkspaceArg = "") -> str:
     """Write content to file"""
     try:
+        target = resolve_workspace_path(workspace, path)
+        if not is_path_within(workspace, target):
+            return f"Error: 禁止写入工作目录之外的路径：{target}"
         os.makedirs(
-            os.path.dirname(path) if os.path.dirname(path) else ".", exist_ok=True
+            target.parent, exist_ok=True
         )
-        with open(path, "w", encoding="utf-8") as f:
+        with open(target, "w", encoding="utf-8") as f:
             f.write(content)
-        return f"Successfully wrote to {path}"
+        return f"Successfully wrote to {target}"
     except Exception as e:
         return f"Error: {str(e)}"
 
 @tool
-def edit(path: str, old_string: str, new_string: str) -> str:
+def edit(path: str, old_string: str, new_string: str, workspace: WorkspaceArg = "") -> str:
     """Replace a unique string in file"""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        target = resolve_workspace_path(workspace, path)
+        if not is_path_within(workspace, target):
+            return f"Error: 禁止写入工作目录之外的路径：{target}"
+        with open(target, "r", encoding="utf-8") as f:
             content = f.read()
         if content.count(old_string) != 1:
             return f"Error: old_string must appear exactly once (found {content.count(old_string)})"
-        with open(path, "w", encoding="utf-8") as f:
+        with open(target, "w", encoding="utf-8") as f:
             f.write(content.replace(old_string, new_string))
-        return f"Successfully edited {path}"
+        return f"Successfully edited {target}"
     except Exception as e:
         return f"Error: {str(e)}"
 
 @tool
-def grep(pattern: str, path: str = ".") -> str:
+def grep(pattern: str, path: str = ".", workspace: WorkspaceArg = "") -> str:
     """Search file contents for a regular expression (skips .git, node_modules and virtualenv dirs)"""
-    if not os.path.exists(path):
-        return f"Error: path not found: {path}"
+    target = resolve_workspace_path(workspace, path)
+    if not os.path.exists(target):
+        return f"Error: path not found: {target}"
 
     try:
-        result = _grep_with_system(pattern, path)
+        result = _grep_with_system(pattern, str(target))
         if result is not None:
             return result
         # 系统没有 grep（典型如 Windows），回退到纯 Python 实现
-        return _grep_with_python(pattern, path)
+        return _grep_with_python(pattern, str(target))
     except Exception as e:
         return f"Error: {str(e)}"
 
 @tool
-def glob(pattern: str) -> str:
+def glob(pattern: str, workspace: WorkspaceArg = "") -> str:
     """Find files by pattern"""
     try:
+        # pattern 可能含通配符，不能 resolve()；只把相对基准换成工作目录
+        full_pattern = os.path.join(workspace, pattern)
         files = sorted(
-            glob_module.glob(pattern, recursive=True),
+            glob_module.glob(full_pattern, recursive=True),
             key=lambda x: os.path.getmtime(x),
             reverse=True,
         )
@@ -161,11 +179,11 @@ def glob(pattern: str) -> str:
         return f"Error: {str(e)}"
 
 @tool
-def bash(command: str) -> str:
+def bash(command: str, workspace: WorkspaceArg = "") -> str:
     """Run shell command"""
     try:
         result = subprocess.run(
-            command, shell=True, capture_output=True, timeout=30
+            command, shell=True, capture_output=True, timeout=30, cwd=workspace or None
         )
         return _decode_bytes(result.stdout) + _decode_bytes(result.stderr)
     except subprocess.TimeoutExpired:

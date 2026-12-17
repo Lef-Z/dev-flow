@@ -250,7 +250,9 @@ async def run_agent(
 
         for tool_call in response.tool_calls:
             # 工具执行
-            tool_status, tool_result = await execute_tool(tool_call["name"], tool_call["args"], agent.tool_map)
+            tool_status, tool_result = await execute_tool(
+                tool_call["name"], tool_call["args"], agent.tool_map, conversation_meta.conversation.workspace
+            )
 
             if tool_status == ToolStatus.PENDING:
                 pending = True

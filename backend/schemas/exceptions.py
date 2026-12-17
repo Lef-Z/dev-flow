@@ -34,3 +34,17 @@ class InvalidAgentError(HTTPException):
 
     def __init__(self, agent_name: str) -> None:
         super().__init__(status_code=400, detail=f"非法agent类型：{agent_name}")
+
+
+class InvalidWorkspaceError(HTTPException):
+    """创建会话时指定的工作目录不存在或不是目录"""
+
+    def __init__(self, workspace: str) -> None:
+        super().__init__(status_code=400, detail=f"工作目录不存在或不是目录：{workspace}")
+
+
+class PathOutsideWorkspaceError(HTTPException):
+    """工具试图写入会话工作目录之外的路径"""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(status_code=400, detail=f"禁止写入工作目录之外的路径：{path}")

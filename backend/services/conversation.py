@@ -13,8 +13,9 @@ from sqlalchemy.orm import Session
 
 from agents.agent import agents_map
 from db.models import Conversation, ChatMessage
-from schemas.exceptions import InvalidAgentError
 from schemas.chat import ChatMessageSchema, ToolCallSchema
+from schemas.exceptions import InvalidAgentError, InvalidWorkspaceError
+from utils.workspace import resolve_workspace_dir
 
 logger = logging.getLogger(__name__)
 
@@ -47,14 +48,20 @@ class ConversationMeta():
 
 def add_new_conversation(
         db: Session,
-        agent_name: str
+        agent_name: str,
+        workspace: str,
     ) -> ConversationMeta:
 
     agent = agents_map.get(agent_name)
     if not agent:
         raise InvalidAgentError(agent_name)
 
-    conversation = Conversation(agent_name=agent_name)
+    try:
+        workspace_dir = resolve_workspace_dir(workspace)
+    except (NotADirectoryError, OSError):
+        raise InvalidWorkspaceError(workspace) from None
+
+    conversation = Conversation(agent_name=agent_name, workspace=str(workspace_dir))
     db.add(conversation)
     db.flush()
 

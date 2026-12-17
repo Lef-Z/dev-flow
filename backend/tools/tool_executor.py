@@ -6,6 +6,8 @@ from enum import Enum
 from langchain_core.tools import BaseTool
 from typing import Any
 
+from utils.workspace import resolve_workspace_path, is_path_within
+
 auto_approved_tools = ["read", "grep", "glob"]
 
 class ToolStatus(Enum):
@@ -54,11 +56,20 @@ def _truncate_output(text: str):
 # --- Hook 管道 ---
 
 
-def hook_blacklist(tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
+# 需要限制写入范围的结构化路径工具：路径是明确的参数，可以可靠地做边界检查。
+# bash 的路径藏在命令文本里无法可靠解析，依赖黑名单 + 用户确认两道防线
+WRITE_TOOLS = {"write", "edit"}
+
+
+def hook_blacklist(tool_name: str, args: dict[str, Any], workspace: str) -> tuple[bool, str]:
     if tool_name == "bash":
         dangerous, pattern = _is_dangerous(args.get("command", ""))
         if dangerous:
             return True, f"🚫 命令被拦截（匹配: {pattern}）"
+    elif tool_name in WRITE_TOOLS:
+        target = resolve_workspace_path(workspace, args.get("path", ""))
+        if not is_path_within(workspace, target):
+            return True, f"🚫 禁止写入工作目录之外的路径：{target}"
     return False, ""
 
 
@@ -66,7 +77,7 @@ def hook_truncate(tool_name: str, result: str) -> str:
     return _truncate_output(result)
 
 
-before_hooks: list[Callable[[str, dict[str, Any]], tuple[bool, str]]] = [hook_blacklist]
+before_hooks: list[Callable[[str, dict[str, Any], str], tuple[bool, str]]] = [hook_blacklist]
 after_hooks: list[Callable[[str, str], str]] = [hook_truncate]
 
 
@@ -82,6 +93,7 @@ async def execute_tool(
         tool_name: str,
         args: dict[str, Any],
         tool_map: dict[str, BaseTool],
+        workspace: str,
         confirmed: bool = False
     ) -> tuple[ToolStatus, str]:
 
@@ -89,7 +101,7 @@ async def execute_tool(
     # before hook 在副作用发生前始终执行：确认路径的参数来自数据库中的持久化记录，
     # 不是首次校验时的那份对象，重复校验可避免参数被修改后绕过黑名单。
     for hook in before_hooks:
-        blocked, msg = hook(tool_name, args)
+        blocked, msg = hook(tool_name, args, workspace)
         if blocked:
             print(f"  {msg}")
             return ToolStatus.BLOCKED, msg
@@ -109,8 +121,9 @@ async def execute_tool(
 
     if selected_tool:
         # 直接将大模型解析出的字典参数传给工具进行调用
-        # LangChain 的 tool.invoke() 会自动将字典解包并匹配对应的形参
-        result = await selected_tool.ainvoke(args)
+        # workspace 标注为 InjectedToolArg，不会进入模型可见的 schema，
+        # 只能由这里注入，模型无法通过伪造参数绕过工作目录限制
+        result = await selected_tool.ainvoke({**args, "workspace": workspace})
     else:
         result = f"Error: Tool {tool_name} not found."
         return ToolStatus.BLOCKED, result

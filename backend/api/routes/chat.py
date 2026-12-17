@@ -124,11 +124,12 @@ async def new_chat(payload: NewChatRequest, db: Session = Depends(get_db)) -> di
 
     用户的第一条输入通过 POST /chat 发送，与"新建会话"和"发送消息"两个独立的前端动作对应。
     """
-    conversation_meta = add_new_conversation(db, payload.agent_name)
+    conversation_meta = add_new_conversation(db, payload.agent_name, payload.workspace)
     db.commit()
 
     return {
-        "conversation_id_str": str(conversation_meta.conversation.id)
+        "conversation_id_str": str(conversation_meta.conversation.id),
+        "workspace": conversation_meta.conversation.workspace
     }
 
 
@@ -196,7 +197,9 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
                 if not payload.confirm:
                     tool_status, tool_result = ToolStatus.BLOCKED, "用户拒绝了此操作"
                 else:
-                    tool_status, tool_result = await execute_tool(tool_call["name"], tool_call["args"], agent.tool_map, True)
+                    tool_status, tool_result = await execute_tool(
+                        tool_call["name"], tool_call["args"], agent.tool_map, conversation_meta.conversation.workspace, True
+                    )
 
                 # 将结果包装进 ToolMessage
                 conversation_meta.add_new_message(db, ToolMessage(
