@@ -29,6 +29,15 @@ DANGEROUS_PATTERNS = [
     r"\bwget\b.*\|\s*(ba)?sh",
     r"\bshutdown\b",
     r"\breboot\b",
+    # cmd.exe 下的危险命令（Windows 无 Git Bash 时 shell 会回退到 cmd）
+    r"\bdiskpart\b",
+    r"\bbcdedit\b",
+    r"\breg\s+delete\b",
+    r"\bnet\s+user\b",
+    r"\b(rd|rmdir)\s+.*(/[sq]\s*)+",
+    r"\bdel\s+.*(/[fs]\s*)+",
+    r"\b(rm|del)\s+.*\\Windows\\",
+    r"\bformat\s+[a-zA-Z]:",
 ]
 
 

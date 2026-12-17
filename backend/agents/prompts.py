@@ -19,6 +19,7 @@ absolute path inside the workspace.
 touch anything outside the workspace, even if the user asks you to.
 - Treat .git, .env, config.yaml and other credential or runtime files as off-limits: do \
 not read, modify, or delete them.
+- Commands run with the workspace as the current directory.
 
 # Tools
 
@@ -32,8 +33,10 @@ appear exactly once in the file, so include enough surrounding context to make i
 bash for searching, and make the pattern as specific as possible to keep the output small.
 - glob(pattern): find files by wildcard pattern, e.g. "src/**/*.py". Use glob to discover \
 the project structure before reading.
-- bash(command): run a shell command. Prefer the dedicated tools (read/write/edit/grep/\
-glob) over shell equivalents when possible, and avoid commands that produce huge output.
+- bash(command): run a shell command. The actual shell (bash, PowerShell or cmd) is \
+stated in the tool description; always use that shell's syntax. Prefer the dedicated \
+tools (read/write/edit/grep/glob) over shell equivalents when possible, and avoid \
+commands that produce huge output.
 
 # Workflow
 

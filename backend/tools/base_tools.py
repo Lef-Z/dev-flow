@@ -10,6 +10,7 @@ import time
 from langchain_core.tools import tool, BaseTool, InjectedToolArg
 from typing import Annotated
 
+from utils.shell import detect_shell, get_shell_name
 from utils.workspace import resolve_workspace_path, is_path_within
 
 
@@ -178,12 +179,30 @@ def glob(pattern: str, workspace: WorkspaceArg = "") -> str:
     except Exception as e:
         return f"Error: {str(e)}"
 
-@tool
+# 不同 shell 的命令语法差异很大，把实际 shell 和语法提示写进工具描述，
+# 让模型在缺少 Git Bash 的 Windows 机器上也能使用正确的命令
+_SHELL_SYNTAX_HINTS = {
+    "bash": "Use POSIX shell syntax: ls, cat, grep, pipes and && work as usual.",
+    "powershell": "Use PowerShell syntax: Get-ChildItem, Get-Content, Select-String; "
+                  "pipe with |; use -eq/-ne instead of ==/!=.",
+    "cmd": "Use Windows cmd syntax: dir, type, findstr; chain commands with &&.",
+}
+
+BASH_TOOL_DESCRIPTION = (
+    f"Run a shell command (the shell is {get_shell_name()}). "
+    + _SHELL_SYNTAX_HINTS[get_shell_name()]
+)
+
+
+@tool(description=BASH_TOOL_DESCRIPTION)
 def bash(command: str, workspace: WorkspaceArg = "") -> str:
-    """Run shell command"""
     try:
+        shell_exe, shell_args, _ = detect_shell()
         result = subprocess.run(
-            command, shell=True, capture_output=True, timeout=30, cwd=workspace or None
+            [shell_exe, *shell_args, command],
+            capture_output=True,
+            timeout=30,
+            cwd=workspace,
         )
         return _decode_bytes(result.stdout) + _decode_bytes(result.stderr)
     except subprocess.TimeoutExpired:
