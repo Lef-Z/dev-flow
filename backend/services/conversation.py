@@ -66,7 +66,8 @@ def add_new_conversation(
     db.flush()
 
     conversation_meta = ConversationMeta(conversation=conversation)
-    conversation_meta.add_new_message(db, SystemMessage(content=agent.system_prompt))
+    system_prompt = agent.system_prompt.format(workspace=workspace_dir)
+    conversation_meta.add_new_message(db, SystemMessage(content=system_prompt))
 
     return conversation_meta
 
