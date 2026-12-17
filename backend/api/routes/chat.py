@@ -1,5 +1,4 @@
 import math
-import utils
 
 from fastapi import APIRouter, Depends, Query
 from langchain_core.messages import AIMessage, ToolMessage
@@ -24,6 +23,7 @@ from schemas.exceptions import (
 from services.conversation import add_new_conversation, get_session_history, messages_to_schema
 from tools.tool_executor import ToolStatus, execute_tool
 from utils.conversation_lock import conversation_lock
+from utils.uuid import uuid_or_none
 
 # 创建路由器实例，可以统一设置路径前缀和文档标签
 router = APIRouter(
@@ -66,7 +66,7 @@ def get_history(
     offset: int = 0,
     db: Session = Depends(get_db)
 ) -> dict[str, Any]:
-    conversation_id = utils.uuid_or_none(conversation_id_str)
+    conversation_id = uuid_or_none(conversation_id_str)
     if not conversation_id:
         raise ConversationNotFoundError()
 
@@ -136,7 +136,7 @@ async def new_chat(payload: NewChatRequest, db: Session = Depends(get_db)) -> di
 # 对话接口，继续已有对话
 @router.post("", response_model=ChatResponse)
 async def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    conversation_id = utils.uuid_or_none(payload.conversation_id_str)
+    conversation_id = uuid_or_none(payload.conversation_id_str)
     if not conversation_id:
         raise ConversationNotFoundError()
 
@@ -163,7 +163,7 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str,
 # 工具确认接口，用户确认同意或拒绝调用工具
 @router.post("/toolConfirm", response_model=ToolCallSchema)
 async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    conversation_id = utils.uuid_or_none(payload.conversation_id_str)
+    conversation_id = uuid_or_none(payload.conversation_id_str)
     if not conversation_id:
         raise ConversationNotFoundError()
 
@@ -228,7 +228,7 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
 # 对话压缩接口，压缩对应对话历史。返回True说明成功进行压缩，返回false说明未达到条件，没有压缩
 @router.post("/compact", response_model=CompactResponse)
 async def compact(payload: CompactRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
-    conversation_id = utils.uuid_or_none(payload.conversation_id_str)
+    conversation_id = uuid_or_none(payload.conversation_id_str)
     if not conversation_id:
         raise ConversationNotFoundError()
 
