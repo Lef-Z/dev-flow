@@ -33,8 +33,9 @@ class ChatMessageSchema(BaseModel):
 
 class NewChatRequest(BaseModel):
     agent_name: str = "base"
-    user_message: str   # 新对话user_message为必填
-    provider: str = "cannbot"
+
+class NewChatResponse(BaseModel):
+    conversation_id_str: str
 
 class ChatRequest(BaseModel):
     user_message: str | None = None

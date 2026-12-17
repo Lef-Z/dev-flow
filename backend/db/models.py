@@ -9,12 +9,15 @@ from sqlalchemy.orm import Mapped, mapped_column
 from db.session import Base
 
 
+DEFAULT_CONVERSATION_TITLE = "默认会话"
+
+
 # 持久的对话记录
 class Conversation(Base):
     __tablename__ = "conversations"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    title: Mapped[str] = mapped_column(String(300), default="默认会话")  # 会话标题，与原始消息正文分开
+    title: Mapped[str] = mapped_column(String(300), default=DEFAULT_CONVERSATION_TITLE)  # 会话标题，与原始消息正文分开
     status: Mapped[str] = mapped_column(String(80), default="active", index=True)  # 会话生命周期状态
     agent_name: Mapped[str] = mapped_column(String(80), default="base", index=True)  # 对话使用的agent
     message_count: Mapped[int] = mapped_column(Integer, default=0)  # 维护的消息计数，不是 token 总量

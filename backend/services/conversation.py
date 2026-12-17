@@ -47,15 +47,14 @@ class ConversationMeta():
 
 def add_new_conversation(
         db: Session,
-        agent_name: str,
-        user_message: str
+        agent_name: str
     ) -> ConversationMeta:
 
     agent = agents_map.get(agent_name)
     if not agent:
         raise InvalidAgentError(agent_name)
 
-    conversation = Conversation(title=user_message[:300], agent_name=agent_name)
+    conversation = Conversation(agent_name=agent_name)
     db.add(conversation)
     db.flush()
 

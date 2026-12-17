@@ -14,7 +14,7 @@ from llm import get_llm
 from schemas.base import PageResponse
 from schemas.chat import (
     ToolCallSchema, ConversationSchema,
-    NewChatRequest, ChatRequest, ChatResponse,
+    NewChatRequest, NewChatResponse, ChatRequest, ChatResponse,
     ToolConfirmRequest,
     CompactRequest, CompactResponse
 )
@@ -118,22 +118,17 @@ def get_history(
 
 
 # 对话接口，新建对话
-@router.post("/new", response_model=ChatResponse)
+@router.post("/new", response_model=NewChatResponse)
 async def new_chat(payload: NewChatRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """只创建会话（含system指令）并返回会话id，不执行agent。
 
-    conversation_meta = add_new_conversation(db, payload.agent_name, payload.user_message)
-
-    await run_agent(
-        db=db,
-        user_message=payload.user_message,
-        conversation_meta=conversation_meta,
-        provider=payload.provider
-    )
+    用户的第一条输入通过 POST /chat 发送，与"新建会话"和"发送消息"两个独立的前端动作对应。
+    """
+    conversation_meta = add_new_conversation(db, payload.agent_name)
+    db.commit()
 
     return {
-        "conversation_id_str": str(conversation_meta.conversation.id),
-        "status": conversation_meta.conversation.status,
-        "chat_messages": messages_to_schema(conversation_meta.new_chat_messages)
+        "conversation_id_str": str(conversation_meta.conversation.id)
     }
 
 

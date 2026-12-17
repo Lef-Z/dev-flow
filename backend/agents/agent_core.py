@@ -9,7 +9,7 @@ from langchain_core.messages import _message_from_dict
 from sqlalchemy.orm import Session
 
 from agents.agent import agents_map
-from db.models import ChatMessage
+from db.models import ChatMessage, DEFAULT_CONVERSATION_TITLE
 from llm import BaseLLM, get_llm
 from schemas.exceptions import ConversationStatusError, InvalidAgentError
 from services.conversation import ConversationMeta, stable_invalid_tool_call_id
@@ -185,6 +185,9 @@ async def run_agent(
     # 加入最新用户输入
     if user_message:
         conversation_meta.add_new_message(db, HumanMessage(content=user_message))
+        # 会话标题默认取第一条用户输入：新建会话时只有system指令，没有可用作标题的文本
+        if conversation_meta.conversation.title == DEFAULT_CONVERSATION_TITLE:
+            conversation_meta.conversation.title = user_message[:300]
 
     # 如果最后一条message是AI返回的消息，没有其他新增消息，则直接返回
     if isinstance(conversation_meta.messages[-1], AIMessage):
