@@ -58,7 +58,9 @@ def _is_dangerous(command):
 
 # --- 防线 2: 输出截断 ---
 
-MAX_OUTPUT_LENGTH = 5000
+# 单次工具输出进入上下文的字符上限（约 7.5k token）。太低会让普通代码文件被截断、迫使模型反复读临时文件；
+# 太高则一次大输出就可能占掉大量上下文窗口。30000 与主流 coding agent 的量级一致，约占 100k 压缩阈值的 7.5%
+MAX_OUTPUT_LENGTH = 30000
 # 截断前的完整输出落盘位置。放在系统临时目录而不是工作目录：避免污染用户项目、被 git 看到或被 glob/grep 搜到
 TRUNCATED_OUTPUT_DIR = Path(tempfile.gettempdir()) / "dev-flow"
 

@@ -100,18 +100,29 @@ def _grep_with_python(pattern: str, path: str) -> str:
     return "\n".join(matches) if matches else "No matches found"
 
 
+DEFAULT_READ_LINES = 200     # 不传 limit 时读取的行数。按典型代码行宽计算，200 行的输出通常不会触发字符截断，
+                             # 避免行数提示落在被截掉的中间部分；需要更多内容时由模型用 limit/offset 分段读取
+MAX_READ_LINES = 5000        # 单次读取的行数上限，防止一次读入过大文件撑爆上下文
+
+
 @tool
 def read(path: str, offset: int | None = None, limit: int | None = None, workspace: WorkspaceArg = "") -> str:
-    """Read file with line numbers"""
+    """Read file with line numbers. Reads at most limit lines starting from offset (0-based); default 200, max 5000. If the file has more lines, use offset to read the rest."""
     try:
         target = resolve_workspace_path(workspace, path)
         with open(target, "r", encoding="utf-8") as f:
             lines = f.readlines()
-        start = offset if offset else 0
-        end = start + limit if limit else len(lines)
-        return "".join(
+        start = max(offset or 0, 0)
+        # 不传 limit 时用默认值；传入时钳制到上限，避免模型一次申请过多行
+        line_count = DEFAULT_READ_LINES if limit is None else max(min(limit, MAX_READ_LINES), 0)
+        end = start + line_count
+        output = "".join(
             f"{i + 1:4d} {line}" for i, line in enumerate(lines[start:end], start)
         )
+        remaining = len(lines) - end
+        if remaining > 0:
+            output += f"\n\n... [还有 {remaining} 行未显示，请使用 offset={end} 继续读取] ..."
+        return output
     except Exception as e:
         return f"Error: {str(e)}"
 
