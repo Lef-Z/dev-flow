@@ -1,4 +1,6 @@
 import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -16,11 +18,17 @@ logging.basicConfig(
 )
 
 
-# 创建表
-Base.metadata.create_all(engine)
+# 应用生命周期：建表放在启动阶段而不是模块 import 时执行，避免测试或其他模块 import main 时产生副作用。
+# 注意 models 的导入必须留在模块顶层，它负责把模型类注册进 Base.metadata，lifespan 执行时表定义必须已齐全
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    Base.metadata.create_all(engine)
+    yield
+    engine.dispose()
+
 
 # 创建应用实例
-app = FastAPI()
+app = FastAPI(lifespan=lifespan)
 
 
 # 兜底处理：未预期的异常不再以500+堆栈返回，只记录日志并给出统一错误信息
