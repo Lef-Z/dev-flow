@@ -1,8 +1,12 @@
 # 工具执行统一入口
 import re
+import tempfile
+import uuid
 
 from collections.abc import Callable
 from enum import Enum
+from pathlib import Path
+
 from langchain_core.tools import BaseTool
 from typing import Any
 
@@ -51,14 +55,28 @@ def _is_dangerous(command):
 # --- 防线 2: 输出截断 ---
 
 MAX_OUTPUT_LENGTH = 5000
+# 截断前的完整输出落盘位置。放在系统临时目录而不是工作目录：避免污染用户项目、被 git 看到或被 glob/grep 搜到
+TRUNCATED_OUTPUT_DIR = Path(tempfile.gettempdir()) / "dev-flow"
 
 
-def _truncate_output(text: str):
+def _save_full_output(tool_name: str, text: str) -> Path:
+    """把截断前的完整输出写入临时文件，返回文件路径。"""
+    TRUNCATED_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    target = TRUNCATED_OUTPUT_DIR / f"{tool_name}_{uuid.uuid4().hex}.txt"
+    target.write_text(text, encoding="utf-8")
+    return target
+
+
+def _truncate_output(tool_name: str, text: str):
     if len(text) <= MAX_OUTPUT_LENGTH:
         return text
+    # 中间内容对模型可能仍然有价值（例如 read 大文件、grep 大量匹配），落盘保留完整内容供按需读取
+    full_output_path = _save_full_output(tool_name, text)
     half = MAX_OUTPUT_LENGTH // 2
     return (
-        text[:half] + f"\n\n... [已截断，原始 {len(text)} 字符] ...\n\n" + text[-half:]
+        text[:half]
+        + f"\n\n... [已截断，原始 {len(text)} 字符，完整输出已保存到 {full_output_path}，可用 read 工具查看] ...\n\n"
+        + text[-half:]
     )
 
 
@@ -83,7 +101,7 @@ def hook_blacklist(tool_name: str, args: dict[str, Any], workspace: str) -> tupl
 
 
 def hook_truncate(tool_name: str, result: str) -> str:
-    return _truncate_output(result)
+    return _truncate_output(tool_name, result)
 
 
 before_hooks: list[Callable[[str, dict[str, Any], str], tuple[bool, str]]] = [hook_blacklist]
