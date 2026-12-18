@@ -204,7 +204,16 @@ def bash(command: str, workspace: WorkspaceArg = "") -> str:
             timeout=30,
             cwd=workspace,
         )
-        return _decode_bytes(result.stdout) + _decode_bytes(result.stderr)
+        stdout = _decode_bytes(result.stdout)
+        stderr = _decode_bytes(result.stderr)
+        sections = [f"[exit code: {result.returncode}]"]
+        if stdout:
+            sections.append(f"[stdout]\n{stdout.rstrip()}")
+        if stderr:
+            sections.append(f"[stderr]\n{stderr.rstrip()}")
+        if result.returncode != 0:
+            sections.append("Error: 命令执行失败，请根据 stderr 检查原因")
+        return "\n".join(sections)
     except subprocess.TimeoutExpired:
         return "Error: 命令执行超时（30秒）"
     except Exception as e:
