@@ -127,19 +127,28 @@ async def execute_tool(
     
     # 从映射字典中安全获取工具
     selected_tool = tool_map.get(tool_name)
+    status = ToolStatus.RELEASE
 
     if selected_tool:
         # 直接将大模型解析出的字典参数传给工具进行调用
         # workspace 标注为 InjectedToolArg，不会进入模型可见的 schema，
         # 只能由这里注入，模型无法通过伪造参数绕过工作目录限制
-        result = await selected_tool.ainvoke({**args, "workspace": workspace})
+        # 入参类型由 LangChain 在 ainvoke 入口做 Pydantic 校验，模型传入无法转换的值（如 timeout="abc"）时
+        # 会抛出异常而非返回错误字符串。这里统一捕获转为 BLOCKED 结果回传给模型，
+        # 避免一次格式错误的工具调用直接中断整个 agent 循环
+        try:
+            result = await selected_tool.ainvoke({**args, "workspace": workspace})
+        except Exception as e:
+            result = f"Error: 工具调用失败：{e}"
+            status = ToolStatus.BLOCKED
     else:
         result = f"Error: Tool {tool_name} not found."
-        return ToolStatus.BLOCKED, result
+        status = ToolStatus.BLOCKED
 
-    # after hook 只处理已经产生的结果，例如截断过长输出。
+    # after hook 处理所有即将回传给模型的结果（包括错误结果），例如截断过长输出：
+    # 异常信息中包含模型传入的原始值，长度不受我方控制，同样需要经过截断保护
     for hook in after_hooks:
         result = hook(tool_name, result)
 
     print(f"   - 执行结果: {result}")
-    return ToolStatus.RELEASE, result
+    return status, result
