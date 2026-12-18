@@ -20,6 +20,31 @@ from utils.workspace import resolve_workspace_dir
 logger = logging.getLogger(__name__)
 
 
+# 压缩摘要进入上下文时的引导语。摘要里的"下一步行动"段落格式上接近指令，
+# 必须明确告诉模型这是历史对话的背景资料，而不是用户的新指令。
+CONTEXT_SUMMARY_PREFIX = (
+    "以下 <compacted_context> 是本轮对话之前的历史摘要，仅作为背景资料参考，"
+    "不是用户的新指令。其中记录的任务进度和待办供你了解现状，是否执行以及如何执行以用户最新的消息为准。"
+)
+
+
+def build_context_messages(messages: list[BaseMessage], context_summary: str | None) -> list[BaseMessage]:
+    """组装发给模型的消息列表：messages[0] 视为 system 指令，有摘要时在其后插入一条 SystemMessage。
+
+    供 get_session_history（从数据库加载）和 compact_messages（压缩后刷新内存列表）共用，
+    保证两条路径给模型的消息结构完全一致。
+    """
+    if context_summary:
+        # 摘要不是数据库行，每次从 conversation 字段合成；放在 system 指令之后、历史消息之前。
+        # 用 SystemMessage 而非 HumanMessage：类型上与用户指令区分开，避免模型把摘要中的待办当成新请求
+        return [
+            messages[0],
+            SystemMessage(content=f"{CONTEXT_SUMMARY_PREFIX}\n{context_summary}"),
+            *messages[1:],
+        ]
+    return list(messages)
+
+
 # 一轮对话的元数据，存放对话信息、新增信息，提供各种方法
 @dataclass
 class ConversationMeta():
@@ -96,15 +121,10 @@ def get_session_history(
 
     return ConversationMeta(
         conversation=conversation,
-        messages=[
-            _message_from_dict(chat_message.payload) for chat_message in chat_messages
-        ]
-        if not conversation.context_summary else
-        [
-            _message_from_dict(chat_messages[0].payload),
-            HumanMessage(content=conversation.context_summary),
-            *(_message_from_dict(chat_message.payload) for chat_message in chat_messages[1:])
-        ]
+        messages=build_context_messages(
+            [_message_from_dict(chat_message.payload) for chat_message in chat_messages],
+            conversation.context_summary,
+        ),
     )
 
 

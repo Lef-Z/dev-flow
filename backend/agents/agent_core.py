@@ -12,7 +12,7 @@ from agents.agent import agents_map
 from db.models import ChatMessage, DEFAULT_CONVERSATION_TITLE
 from llm import BaseLLM, get_llm
 from schemas.exceptions import ConversationStatusError, InvalidAgentError
-from services.conversation import ConversationMeta, stable_invalid_tool_call_id
+from services.conversation import ConversationMeta, build_context_messages, stable_invalid_tool_call_id
 from tools.tool_executor import ToolStatus, execute_tool
 
 
@@ -146,11 +146,11 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
     print(f"[Compact] {len(old_messages)} 条旧消息 → 1 条摘要 (保留最近 {len(recent_messages)} 条)\n")
 
     # system 指令不能被摘要改写；近期消息保留原文以维持当前任务细节。
-    conversation_meta.messages = [
-        conversation_meta.messages[0],
-        HumanMessage(content=summary),
-        *recent_messages,
-    ]
+    # 与 get_session_history 走同一个组装函数，保证压缩当轮和后续轮次给模型的消息结构一致
+    conversation_meta.messages = build_context_messages(
+        [conversation_meta.messages[0], *recent_messages],
+        summary,
+    )
 
     # 只标记本次真正压缩掉的行
     for chat_message in old_db_messages:
