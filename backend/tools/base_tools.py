@@ -188,20 +188,28 @@ _SHELL_SYNTAX_HINTS = {
     "cmd": "Use Windows cmd syntax: dir, type, findstr; chain commands with &&.",
 }
 
+
+DEFAULT_BASH_TIMEOUT = 30     # 默认超时（秒），覆盖大部分交互式命令
+MAX_BASH_TIMEOUT = 600        # 允许模型申请的最长超时（秒），防止模型申请过长导致会话长时间无响应
+
+
 BASH_TOOL_DESCRIPTION = (
     f"Run a shell command (the shell is {get_shell_name()}). "
     + _SHELL_SYNTAX_HINTS[get_shell_name()]
+    + f" Pass timeout (seconds, max {MAX_BASH_TIMEOUT}) for long-running commands like builds, tests or installs."
 )
 
 
 @tool(description=BASH_TOOL_DESCRIPTION)
-def bash(command: str, workspace: WorkspaceArg = "") -> str:
+def bash(command: str, timeout: int | None = None, workspace: WorkspaceArg = "") -> str:
+    # 类型校验由 Pydantic 在工具入参层完成；这里只负责范围：模型可能传入 0、负数或超大值，统一钳制到 [1, MAX_BASH_TIMEOUT]
     try:
+        timeout_value = DEFAULT_BASH_TIMEOUT if timeout is None else max(1, min(int(timeout), MAX_BASH_TIMEOUT))
         shell_exe, shell_args, _ = detect_shell()
         result = subprocess.run(
             [shell_exe, *shell_args, command],
             capture_output=True,
-            timeout=30,
+            timeout=timeout_value,
             cwd=workspace,
         )
         stdout = _decode_bytes(result.stdout)
@@ -215,7 +223,7 @@ def bash(command: str, workspace: WorkspaceArg = "") -> str:
             sections.append("Error: 命令执行失败，请根据 stderr 检查原因")
         return "\n".join(sections)
     except subprocess.TimeoutExpired:
-        return "Error: 命令执行超时（30秒）"
+        return f"Error: 命令执行超时（{timeout_value}秒），可用 timeout 参数申请更长的执行时间"
     except Exception as e:
         return f"Error: {str(e)}"
 
