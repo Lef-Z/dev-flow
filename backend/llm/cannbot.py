@@ -1,4 +1,5 @@
 import json
+import logging
 import time
 import http.client
 import urllib.request
@@ -14,6 +15,8 @@ from llm.base_llm import BaseLLM
 
 BASE    = "https://cannbot.hicann.cn/gateway/compatible-mode/v1"
 APP     = "https://cannbot.hicann.cn/cannbot"
+
+logger = logging.getLogger(__name__)
 
 # config.yaml 的读写和 token 刷新必须串行：并发刷新会互相覆盖配置文件，
 # 且部分 OAuth 服务的 refreshToken 是一次性的，重复使用会导致登录失效
@@ -118,7 +121,7 @@ class CANNBOT(BaseLLM):
         webbrowser.open(authorize_url)          # 打不开就手动复制上面的 URL
 
         tok = self._listen_sse(state)                 # 阻塞等待，授权成功后自动返回
-        print("登录成功，accessToken 长度 =", len(tok["accessToken"]))
+        logger.info("登录成功，accessToken 长度 = %s", len(tok["accessToken"]))
         return tok["accessToken"], tok["refreshToken"]
 
 
@@ -141,7 +144,7 @@ class CANNBOT(BaseLLM):
                 raise RuntimeError("refreshToken 失效，请重新运行 oauth_login()") from e
             raise
 
-        print("JWT 已刷新")
+        logger.info("JWT 已刷新")
         return tok["accessToken"], tok.get("refreshToken") or refresh_token
 
 

@@ -1,5 +1,6 @@
 # Agent核心运行文件
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 
 from langchain_core.globals import set_debug
@@ -14,6 +15,9 @@ from llm import BaseLLM, get_llm
 from schemas.exceptions import ConversationStatusError, InvalidAgentError
 from services.conversation import ConversationMeta, build_context_messages, stable_invalid_tool_call_id
 from tools.tool_executor import ToolStatus, execute_tool
+
+
+logger = logging.getLogger(__name__)
 
 
 TOKEN_COMPACT_THRESHOLD = 100000    # 触发上下文压缩token数阈值
@@ -59,7 +63,7 @@ def get_total_tokens(ai_message: AIMessage | None) -> int:
         return 0    # 没有AIMessage类型说明还没有大模型调用，当前上下文token视为0
 
     if not ai_message.usage_metadata:
-        print("AI返回信息没有包含usage_metadata，无法获取token数") # 后续可以考虑其他方式预估token数量
+        logger.warning("AI返回信息没有包含usage_metadata，无法获取token数")  # 后续可以考虑其他方式预估token数量
         return 0
 
     return ai_message.usage_metadata["total_tokens"]
@@ -105,7 +109,7 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
 
     messages = [_message_from_dict(chat_message.payload) for chat_message in db_messages]
     messages_len = len(messages)
-    print(f"\n[Compact] {messages_len} 条消息 → 压缩中...")
+    logger.info("[Compact] %s 条消息 → 压缩中...", messages_len)
 
     # 如果消息数量在小于KEEP_RECENT的情况下就触发压缩了，则只保留最近一条
     keep = KEEP_RECENT if messages_len > KEEP_RECENT else 1
@@ -143,7 +147,7 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
         SystemMessage(content=agent.compact_prompt),
         HumanMessage(content=old_text)
     ])).text
-    print(f"[Compact] {len(old_messages)} 条旧消息 → 1 条摘要 (保留最近 {len(recent_messages)} 条)\n")
+    logger.info("[Compact] %s 条旧消息 → 1 条摘要 (保留最近 %s 条)", len(old_messages), len(recent_messages))
 
     # system 指令不能被摘要改写；近期消息保留原文以维持当前任务细节。
     # 与 get_session_history 走同一个组装函数，保证压缩当轮和后续轮次给模型的消息结构一致
@@ -225,13 +229,13 @@ async def run_agent(
         # 无论是否同时存在合法调用，都需要把错误回传给模型：否则模型不知道这些调用
         # 已经失败，且下一轮请求会缺少这些tool_call对应的结果，严格的接口会直接报错
         if response.invalid_tool_calls:
-            print(f"检测到 {len(response.invalid_tool_calls)} 个非法工具调用")
+            logger.warning("检测到 %s 个非法工具调用", len(response.invalid_tool_calls))
             # 刚写入的AIMessage在会话中的index，用于给无id的非法调用生成稳定的合成id。
             # 直接取持久化记录上的index，避免依赖message_count的推算
             ai_index = conversation_meta.new_chat_messages[-1].index
             for ordinal, invalid_tool_call in enumerate(response.invalid_tool_calls):
                 error_detail = invalid_tool_call.get("error") or "工具调用参数无法解析"
-                print(f"  - 非法工具调用: {invalid_tool_call.get('name')} | {error_detail}")
+                logger.warning("非法工具调用: %s | %s", invalid_tool_call.get("name"), error_detail)
                 conversation_meta.add_new_message(db, ToolMessage(
                     content=f"Error: 工具调用参数无法解析，请重新发起这次工具调用。原因：{error_detail}",
                     tool_call_id=invalid_tool_call.get("id") or stable_invalid_tool_call_id(ai_index, ordinal),
@@ -271,6 +275,6 @@ async def run_agent(
             return
 
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
-    print("Max iterations reached")
+    logger.warning("Max iterations reached")
     db.commit()
     return

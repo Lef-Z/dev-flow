@@ -1,4 +1,5 @@
 # 工具执行统一入口
+import logging
 import re
 import tempfile
 import uuid
@@ -11,6 +12,9 @@ from langchain_core.tools import BaseTool
 from typing import Any
 
 from utils.workspace import resolve_workspace_path, is_path_within
+
+
+logger = logging.getLogger(__name__)
 
 auto_approved_tools = ["read", "grep", "glob"]
 
@@ -130,7 +134,7 @@ async def execute_tool(
     for hook in before_hooks:
         blocked, msg = hook(tool_name, args, workspace)
         if blocked:
-            print(f"  {msg}")
+            logger.warning("%s", msg)
             return ToolStatus.BLOCKED, msg
 
     # 已被用户确认的工具操作可以跳过确认判断
@@ -139,9 +143,7 @@ async def execute_tool(
         if need_confirm:
             return ToolStatus.PENDING, reason
 
-    print("工具执行:")
-    print(f"   - 工具名称: {tool_name}")
-    print(f"   - 参数内容: {args}")
+    logger.info("工具执行: %s %s", tool_name, args)
     
     # 从映射字典中安全获取工具
     selected_tool = tool_map.get(tool_name)
@@ -168,5 +170,5 @@ async def execute_tool(
     for hook in after_hooks:
         result = hook(tool_name, result)
 
-    print(f"   - 执行结果: {result}")
+    logger.info("执行结果: %s", result)
     return status, result
