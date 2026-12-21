@@ -181,11 +181,7 @@ def glob(pattern: str, workspace: WorkspaceArg = "") -> str:
     try:
         # pattern 可能含通配符，不能 resolve()；只把相对基准换成工作目录
         full_pattern = os.path.join(workspace, pattern)
-        files = sorted(
-            glob_module.glob(full_pattern, recursive=True),
-            key=lambda x: os.path.getmtime(x),
-            reverse=True,
-        )
+        files = sorted(glob_module.glob(full_pattern, recursive=True))
         return "\n".join(files) if files else "No files found"
     except Exception as e:
         return f"Error: {str(e)}"
