@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 from langchain_core.tools import tool, BaseTool, InjectedToolArg
 from typing import Annotated
@@ -27,8 +28,8 @@ def _decode_bytes(data: bytes) -> str:
         return data.decode(locale.getpreferredencoding(False), errors="replace")
 
 
-# 搜索时跳过的目录，避免遍历版本库、依赖目录等产生大量无用结果
-GREP_IGNORE_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv"}
+# 搜索文件内容、按模式查找文件时跳过的目录，避免遍历版本库、依赖目录等产生大量无用结果
+SEARCH_IGNORE_DIRS = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv"}
 GREP_TIMEOUT = 30  # 搜索耗时上限（秒），与原 grep 命令的超时保持一致
 
 
@@ -43,7 +44,7 @@ def _grep_with_system(pattern: str, path: str) -> str | None:
     # -H 强制输出文件名，保证与回退实现的 path:line:content 格式一致
     # --exclude-dir 只在递归搜索时有意义，对单个文件无副作用
     command = [grep_bin, "-rnEH", "--color=never", "-I"]
-    for dir_name in GREP_IGNORE_DIRS:
+    for dir_name in SEARCH_IGNORE_DIRS:
         command.append(f"--exclude-dir={dir_name}")
     command += [pattern, path]
 
@@ -78,7 +79,7 @@ def _grep_with_python(pattern: str, path: str) -> str:
         files = []
         for root, dirs, filenames in os.walk(path):
             # 原地修改 dirs，让 os.walk 跳过忽略目录
-            dirs[:] = [d for d in dirs if d not in GREP_IGNORE_DIRS]
+            dirs[:] = [d for d in dirs if d not in SEARCH_IGNORE_DIRS]
             files.extend(os.path.join(root, name) for name in filenames)
 
     matches: list[str] = []
@@ -175,13 +176,25 @@ def grep(pattern: str, path: str = ".", workspace: WorkspaceArg = "") -> str:
     except Exception as e:
         return f"Error: {str(e)}"
 
+
+def _is_in_ignored_dir(file_path: str, workspace: str) -> bool:
+    """判断文件是否位于忽略目录内。按相对工作目录的路径判断，避免工作目录自身的路径中恰好含有同名目录而被误排除。"""
+    relative_path = os.path.relpath(file_path, workspace or ".")
+    return any(part in SEARCH_IGNORE_DIRS for part in Path(relative_path).parts)
+
+
 @tool
 def glob(pattern: str, workspace: WorkspaceArg = "") -> str:
-    """Find files by pattern"""
+    """Find files by pattern (skips .git, node_modules and virtualenv dirs)"""
     try:
         # pattern 可能含通配符，不能 resolve()；只把相对基准换成工作目录
         full_pattern = os.path.join(workspace, pattern)
-        files = sorted(glob_module.glob(full_pattern, recursive=True))
+        # glob 本身不支持排除目录，在结果上过滤掉位于忽略目录中的文件
+        files = sorted(
+            file_path
+            for file_path in glob_module.glob(full_pattern, recursive=True)
+            if not _is_in_ignored_dir(file_path, workspace)
+        )
         return "\n".join(files) if files else "No files found"
     except Exception as e:
         return f"Error: {str(e)}"
