@@ -1,3 +1,6 @@
+# agent定义层：只依赖prompts和tools，不得import services或agent_core。
+# agent_core依赖services，而services又需要本模块的agents_map；若本模块反向引用二者，
+# 会形成agents.agent → services → agents.agent的模块级循环，import顺序一旦变化即报错。
 from dataclasses import dataclass
 from langchain_core.tools import BaseTool
 
