@@ -12,7 +12,7 @@ from db.session import get_db
 from llm import get_llm
 from schemas.base import PageResponse
 from schemas.chat import (
-    ToolCallSchema, ConversationSchema,
+    ToolCallSchema, ConversationSchema, ConversationStatus,
     NewChatRequest, NewChatResponse, ChatRequest, ChatResponse,
     ToolConfirmRequest,
     CompactRequest, CompactResponse
@@ -37,13 +37,23 @@ router = APIRouter(
 def get_conversation_list(
     page: int = Query(1, ge=1, description="页码，从1开始"),
     size: int = Query(10, ge=1, le=100, description="每页数量，最大100"),
+    status: ConversationStatus | None = Query(None, description="按状态过滤；不传则返回除软删除外的全部会话"),
+    agent_name: str | None = Query(None, description="按agent名称过滤"),
     db: Session = Depends(get_db)
 ) -> dict[str, Any]:
+    query = db.query(Conversation)
+    if status is None:
+        # 软删除的会话默认不出现在列表中；前端需要查看已删除会话时显式传 status=deleted
+        query = query.filter(Conversation.status != ConversationStatus.DELETED)
+    else:
+        query = query.filter(Conversation.status == status)
+    if agent_name is not None:
+        query = query.filter(Conversation.agent_name == agent_name)
+
     offset = (page - 1) * size
-    total = db.query(Conversation).count()
+    total = query.count()
     conversations = (
-        db.query(Conversation)
-        .order_by(Conversation.updated_at.desc())
+        query.order_by(Conversation.updated_at.desc())
         .offset(offset)
         .limit(size)
         .all()
@@ -173,7 +183,7 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
         if not conversation_meta:
             raise ConversationNotFoundError()
 
-        if conversation_meta.conversation.status != "pending":
+        if conversation_meta.conversation.status != ConversationStatus.PENDING:
             raise ConversationStatusError("会话状态非pending，无需确认工具调用")
 
         agent = agents_map.get(conversation_meta.conversation.agent_name)
@@ -209,7 +219,7 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
                 ))
 
                 if len(message.tool_calls) == tool_called_num + 1:
-                    conversation_meta.conversation.status = "active"
+                    conversation_meta.conversation.status = ConversationStatus.ACTIVE
                 db.commit()
 
                 return {
@@ -247,3 +257,20 @@ async def compact(payload: CompactRequest, db: Session = Depends(get_db)) -> dic
 
         result, reason = await compact_messages(db, conversation_meta, get_llm(payload.provider))
         return {"result": result, "reason": reason}
+
+
+# 对话接口，删除对话（软删除：标记为deleted，记录与消息仍保留在库中）
+@router.delete("/delete/{conversation_id_str}", status_code=204)
+async def delete_conversation(conversation_id_str: str, db: Session = Depends(get_db)) -> None:
+    conversation_id = uuid_or_none(conversation_id_str)
+    if not conversation_id:
+        raise ConversationNotFoundError()
+
+    # 与chat/toolConfirm/compact互斥：避免在会话写入过程中并发标记删除
+    async with conversation_lock(conversation_id):
+        conversation = db.get(Conversation, conversation_id)
+        if not conversation or conversation.status == ConversationStatus.DELETED:
+            raise ConversationNotFoundError()
+
+        conversation.status = ConversationStatus.DELETED
+        db.commit()

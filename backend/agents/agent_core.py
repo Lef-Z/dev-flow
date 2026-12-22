@@ -13,6 +13,7 @@ from agents.agent import agents_map
 from db.models import ChatMessage, DEFAULT_CONVERSATION_TITLE
 from llm import BaseLLM, get_llm
 from schemas.exceptions import ConversationStatusError, InvalidAgentError
+from schemas.chat import ConversationStatus
 from services.conversation import ConversationMeta, build_context_messages, stable_invalid_tool_call_id
 from tools.tool_executor import ToolStatus, execute_tool
 
@@ -179,7 +180,7 @@ async def run_agent(
     if debug:
         set_debug(True)
 
-    if conversation_meta.conversation.status != "active":
+    if conversation_meta.conversation.status != ConversationStatus.ACTIVE:
         raise ConversationStatusError("会话状态非active，不可新增消息")
 
     agent = agents_map.get(conversation_meta.conversation.agent_name)
@@ -270,7 +271,7 @@ async def run_agent(
             ))
 
         if pending:
-            conversation_meta.conversation.status = "pending"
+            conversation_meta.conversation.status = ConversationStatus.PENDING
             db.commit()
             return
 

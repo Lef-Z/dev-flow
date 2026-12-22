@@ -4,12 +4,15 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Any, Literal
 
+from constants import ConversationStatus
+
 
 class ConversationSchema(BaseModel):
     id: uuid.UUID
     title: str
-    status: str
+    status: ConversationStatus
     message_count: int
+    agent_name: str
     workspace: str
     created_at: datetime
     updated_at: datetime
@@ -47,7 +50,7 @@ class ChatRequest(BaseModel):
     
 class ChatResponse(BaseModel):
     conversation_id_str: str
-    status: Literal["active", "error", "pending"]
+    status: ConversationStatus
     chat_messages: list[ChatMessageSchema] = Field(default_factory=list)
 
 class ToolConfirmRequest(BaseModel):
