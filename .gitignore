@@ -14,3 +14,7 @@ tmp/
 .idea/
 .vscode/
 .opencode/
+
+# Node
+node_modules/
+dist/
