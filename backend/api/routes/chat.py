@@ -1,6 +1,10 @@
+import asyncio
+import logging
 import math
 
+from collections.abc import AsyncGenerator
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, ToolMessage
 from sqlalchemy.orm import Session
 from typing import Any
@@ -20,9 +24,10 @@ from schemas.chat import (
 from schemas.exceptions import (
     ConversationNotFoundError, ConversationStatusError, ToolConfirmError, InvalidAgentError
 )
+from schemas.stream import ErrorEvent
 from services.conversation import add_new_conversation, get_session_history, messages_to_schema
 from tools.tool_executor import ToolStatus, execute_tool
-from utils.conversation_lock import conversation_lock
+from utils.conversation_lock import conversation_lock, conversation_lock_dependency
 from utils.uuid import uuid_or_none
 
 # 创建路由器实例，可以统一设置路径前缀和文档标签
@@ -156,18 +161,77 @@ async def chat(payload: ChatRequest, db: Session = Depends(get_db)) -> dict[str,
         if not conversation_meta:
             raise ConversationNotFoundError()
 
-        await run_agent(
+        # run_agent 现在是异步生成器：非流式接口只需把事件消费完，落库逻辑与流式接口完全一致
+        async for _event in run_agent(
             db=db,
             user_message=payload.user_message,
             conversation_meta=conversation_meta,
             provider=payload.provider
-        )
+        ):
+            pass
 
         return {
             "conversation_id_str": str(conversation_meta.conversation.id),
             "status": conversation_meta.conversation.status,
             "chat_messages": messages_to_schema(conversation_meta.new_chat_messages)
         }
+
+
+# 对话接口（流式版本）：以 SSE 逐帧推送本轮新生成的消息和工具事件。
+# 请求体与非流式 /chat 完全一致，前端用 fetch + ReadableStream 消费（EventSource 不支持 POST）。
+@router.post("/stream")
+async def chat_stream(
+        payload: ChatRequest,
+        db: Session = Depends(get_db),
+        # 锁冲突的 409 在依赖解析阶段抛出，此时响应尚未开始，可以正常返回错误状态码；
+        # 锁在响应发送完毕后才释放，整个流式过程都在保护范围内（原因见该依赖的文档字符串）
+        _lock: None = Depends(conversation_lock_dependency),
+    ) -> StreamingResponse:
+    conversation_id = uuid_or_none(payload.conversation_id_str)
+    if not conversation_id:
+        raise ConversationNotFoundError()
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        try:
+            conversation_meta = get_session_history(db, conversation_id)
+            if not conversation_meta:
+                raise ConversationNotFoundError()
+
+            async for event in run_agent(
+                db=db,
+                user_message=payload.user_message,
+                conversation_meta=conversation_meta,
+                provider=payload.provider,
+            ):
+                # 每个事件是一帧 SSE：data 内容为单行 JSON，事件类型在 payload 的 type 字段中
+                yield f"data: {event.model_dump_json()}\n\n"
+        except asyncio.CancelledError:
+            # 客户端断开或用户点击「停止生成」：整轮回滚。
+            # 若保留已 flush 的用户消息，会话里就会出现「只有 human、没有对应 AI 回复」的空洞，
+            # 下次请求时上下文带着连续两条 human 消息，严格的模型接口会直接报错。
+            # 回滚后前端会撤回乐观气泡并把原文回填输入框，用户可以直接重新发送。
+            # 注意：已经执行的工具副作用（如写入的文件）无法撤销，这一点与回滚无关。
+            # 这里显式调用 rollback 是为了表明意图；即使不写，session 关闭时也会自动回滚
+            db.rollback()
+            raise
+        except Exception as e:
+            # 响应头已经发出，无法再返回 HTTP 错误码，只能以事件形式告知前端
+            db.rollback()
+            logging.exception("流式对话执行失败：conversation_id=%s", conversation_id)
+            yield f"data: {ErrorEvent(message=str(e) or '服务器内部错误').model_dump_json()}\n\n"
+        # 注意：这里不需要手动 db.close()。get_db 是带 yield 的依赖，它的 finally
+        # 注册在请求级的 AsyncExitStack 上，要等 StreamingResponse 的响应体发送完毕
+        # 才会执行，与其他接口的清理时机一致
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            # 让 Nginx 等反向代理不要缓冲响应体，否则前端会等到最后才收到全部内容
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # 工具确认接口，用户确认同意或拒绝调用工具

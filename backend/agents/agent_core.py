@@ -1,7 +1,10 @@
 # Agent核心运行文件
 import asyncio
+import json
 import logging
-from collections.abc import AsyncIterator
+
+from collections.abc import AsyncGenerator
+from datetime import datetime, timezone
 
 from langchain_core.globals import set_debug
 from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, AIMessage, ToolMessage, AIMessageChunk
@@ -12,8 +15,12 @@ from sqlalchemy.orm import Session
 from agents.agent import agents_map
 from db.models import ChatMessage, DEFAULT_CONVERSATION_TITLE
 from llm import BaseLLM, get_llm
+from schemas.chat import ConversationStatus, ToolCallSchema
 from schemas.exceptions import ConversationStatusError, InvalidAgentError
-from schemas.chat import ConversationStatus
+from schemas.stream import (
+    ContentDeltaEvent, DoneEvent, ChatStreamEvent, MessageEndEvent, MessageStartEvent,
+    ToolCallEvent, ToolResultEvent, UserMessageEvent,
+)
 from services.conversation import ConversationMeta, build_context_messages, stable_invalid_tool_call_id
 from tools.tool_executor import ToolStatus, execute_tool
 
@@ -24,39 +31,6 @@ logger = logging.getLogger(__name__)
 TOKEN_COMPACT_THRESHOLD = 100000    # 触发上下文压缩token数阈值
 MESSAGE_COMPACT_THRESHOLD = 50      # 触发上下文压缩消息数阈值
 KEEP_RECENT = 6 # 保留最近的N条消息不压缩
-
-
-# ==================== 流式 chunk 收集 ====================
-
-async def _collect_stream(stream: AsyncIterator[AIMessage]) -> AIMessageChunk | None:
-    """
-    从流式 chunk 中收集完整的文字内容和工具调用。
-
-    流式模式下，tool_calls 分散在多个 chunk 里：
-    - 函数名可能分成 "execute" + "_bash" 两个 chunk
-    - 参数可能分成 '{"comma' + 'nd": "ls"}' 两个 chunk
-    """
-    content = ""
-    gathered_chunk: AIMessageChunk | None = None
-    first_chunk = True
-
-    async for chunk in stream:
-        # 关键点：用 + 号累加 chunk，LangChain 会自动拼接 content 和 tool_call_chunks
-        gathered_chunk = chunk if gathered_chunk is None else gathered_chunk + chunk
-
-        # 累积文字，逐字打印
-        if chunk.text:
-            if first_chunk:
-                print("助手回答: ", end="", flush=True)
-                first_chunk = False
-
-            content += chunk.text
-            print(chunk.text, end="", flush=True)
-
-    if content:
-        print()  # 换行
-
-    return gathered_chunk
 
 
 def get_total_tokens(ai_message: AIMessage | None) -> int:
@@ -175,7 +149,13 @@ async def run_agent(
         provider: str = "cannbot",
         max_iterations: int = 20,
         debug: bool = False
-    ) -> None:
+    ) -> AsyncGenerator[ChatStreamEvent, None]:
+    """运行 Agent，边执行边产出流式事件，直到模型直接回答，或达到最大循环次数。
+
+    事件同时服务于流式接口（SSE 逐帧推送）和非流式接口（收集后一次性返回），
+    保证两条路径的行为完全一致。每条消息都是先落库再产出事件，
+    这样事件携带的 index 与数据库中的真实序号严格对应。
+    """
     # 是否开启debug
     if debug:
         set_debug(True)
@@ -190,12 +170,21 @@ async def run_agent(
     # 加入最新用户输入
     if user_message:
         conversation_meta.add_new_message(db, HumanMessage(content=user_message))
+        # 用户消息落库后立即推送：前端用它把本地乐观气泡替换成带真实 index 的服务端消息，
+        # 后续 AI 消息按 index 排序时才能落在正确的位置
+        user_chat_message = conversation_meta.new_chat_messages[-1]
+        yield UserMessageEvent(
+            index=user_chat_message.index,
+            content=user_message,
+            created_at=user_chat_message.created_at,
+        )
         # 会话标题默认取第一条用户输入：新建会话时只有system指令，没有可用作标题的文本
         if conversation_meta.conversation.title == DEFAULT_CONVERSATION_TITLE:
             conversation_meta.conversation.title = user_message[:300]
 
     # 如果最后一条message是AI返回的消息，没有其他新增消息，则直接返回
     if isinstance(conversation_meta.messages[-1], AIMessage):
+        yield DoneEvent(status=conversation_meta.conversation.status, finish_reason="completed")
         return
 
     tokens = get_total_tokens(next((x for x in reversed(conversation_meta.messages) if isinstance(x, AIMessage)), None))
@@ -214,13 +203,35 @@ async def run_agent(
         if tokens > TOKEN_COMPACT_THRESHOLD or len(conversation_meta.messages) > MESSAGE_COMPACT_THRESHOLD:
             await compact_messages(db, conversation_meta, llm)
 
-        # 流式输出，文字回答逐字打印
-        response = await _collect_stream(llm_with_tools.astream(conversation_meta.messages))
+        # 本轮新生成的 AI 消息在会话中的序号：此时还没有落库，但序号已经确定
+        ai_index = conversation_meta.conversation.message_count
+        # 先告知前端「有一条新的 AI 消息」，让它提前创建空气泡；随后到达的文字片段填充进去
+        yield MessageStartEvent(index=ai_index, created_at=datetime.now(timezone.utc))
+
+        # 流式输出，文字回答逐字打印，同时把片段推给前端做打字机效果。
+        # 直接在生成器里迭代 chunk，每一段文字都能立即 yield 给调用方，无需额外的队列中转
+        response: AIMessageChunk | None = None
+        first_chunk = True
+        async for chunk in llm_with_tools.astream(conversation_meta.messages):
+            # 关键点：用 + 号累加 chunk，LangChain 会自动拼接 content 和 tool_call_chunks
+            response = chunk if response is None else response + chunk
+
+            if chunk.text:
+                if first_chunk:
+                    print("助手回答: ", end="", flush=True)
+                    first_chunk = False
+                print(chunk.text, end="", flush=True)
+                yield ContentDeltaEvent(index=ai_index, delta=chunk.text)
+
+        print()  # 换行
+
         if not response:
             raise RuntimeError("大模型返回为空，请检查")
 
         # 必须先保存 assistant 消息，其中包含模型发出的 tool_call_id。
         conversation_meta.add_new_message(db, response)
+        # AI 消息已落库：用最终完整文本通知前端，校正打字机动画期间的显示内容
+        yield MessageEndEvent(index=ai_index, content=response.text)
         # 有新增的AIMessage，允许再被压缩
         conversation_meta.conversation.recent_compact = False
         # 更新token数
@@ -237,11 +248,28 @@ async def run_agent(
             for ordinal, invalid_tool_call in enumerate(response.invalid_tool_calls):
                 error_detail = invalid_tool_call.get("error") or "工具调用参数无法解析"
                 logger.warning("非法工具调用: %s | %s", invalid_tool_call.get("name"), error_detail)
+                invalid_id = invalid_tool_call.get("id") or stable_invalid_tool_call_id(ai_index, ordinal)
                 conversation_meta.add_new_message(db, ToolMessage(
                     content=f"Error: 工具调用参数无法解析，请重新发起这次工具调用。原因：{error_detail}",
-                    tool_call_id=invalid_tool_call.get("id") or stable_invalid_tool_call_id(ai_index, ordinal),
+                    tool_call_id=invalid_id,
                     status="error"
                 ))
+                # 非法调用同样以工具事件的形式告知前端：卡片直接呈现失败状态和错误原因
+                raw_args = invalid_tool_call.get("args")
+                try:
+                    args = json.loads(raw_args, strict=False)
+                except (json.JSONDecodeError, TypeError):
+                    args = {}
+                yield ToolResultEvent(
+                    index=ai_index,
+                    tool_call=ToolCallSchema(
+                        id=invalid_id,
+                        name=invalid_tool_call.get("name") or "",
+                        args=args if isinstance(args, dict) else {},
+                        status="error",
+                        tool_result=error_detail,
+                    ),
+                )
 
         # 没有合法工具调用：存在非法调用时继续下一轮让模型重试，否则说明任务已完成
         if not response.tool_calls:
@@ -249,11 +277,24 @@ async def run_agent(
                 continue
 
             db.commit()
+            yield DoneEvent(status=conversation_meta.conversation.status, finish_reason="completed")
             return
 
         pending = False
 
         for tool_call in response.tool_calls:
+            # 工具卡片先于执行结果出现：read/grep/glob 在大目录下可能执行数秒，期间显示「执行中」。
+            # status 用 running 而不是 pending：pending 专指「等待用户确认」，两者在前端的展示不同
+            yield ToolCallEvent(
+                index=ai_index,
+                tool_call=ToolCallSchema(
+                    id=tool_call["id"],
+                    name=tool_call["name"],
+                    args=tool_call["args"],
+                    status="running",
+                ),
+            )
+
             # 工具执行
             tool_status, tool_result = await execute_tool(
                 tool_call["name"], tool_call["args"], agent.tool_map, conversation_meta.conversation.workspace
@@ -261,21 +302,44 @@ async def run_agent(
 
             if tool_status == ToolStatus.PENDING:
                 pending = True
+                # 需要用户确认：会话转入 pending，卡片上的「同意 / 拒绝」按钮由前端据此状态渲染
+                yield ToolResultEvent(
+                    index=ai_index,
+                    tool_call=ToolCallSchema(
+                        id=tool_call["id"],
+                        name=tool_call["name"],
+                        args=tool_call["args"],
+                        status="pending",
+                    ),
+                )
                 continue
 
             # 将结果包装进 ToolMessage 并回传
+            tool_status_value = "error" if tool_status == ToolStatus.BLOCKED else "success"
             conversation_meta.add_new_message(db, ToolMessage(
                 content=str(tool_result),
                 tool_call_id=tool_call["id"],
-                status="error" if tool_status == ToolStatus.BLOCKED else "success"
+                status=tool_status_value
             ))
+            # 自动执行的工具（read/grep/glob）执行完毕，立即把结果推给前端更新卡片
+            yield ToolResultEvent(
+                index=ai_index,
+                tool_call=ToolCallSchema(
+                    id=tool_call["id"],
+                    name=tool_call["name"],
+                    args=tool_call["args"],
+                    status=tool_status_value,
+                    tool_result=str(tool_result),
+                ),
+            )
 
         if pending:
             conversation_meta.conversation.status = ConversationStatus.PENDING
             db.commit()
+            yield DoneEvent(status=ConversationStatus.PENDING, finish_reason="pending")
             return
 
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
     logger.warning("Max iterations reached")
     db.commit()
-    return
+    yield DoneEvent(status=conversation_meta.conversation.status, finish_reason="max_iterations")
