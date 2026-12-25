@@ -339,6 +339,13 @@ async def run_agent(
             yield DoneEvent(status=ConversationStatus.PENDING, finish_reason="pending")
             return
 
+        # 本轮的全部工具都已处理完且没有待确认项：在此建立事务边界。
+        # 之后模型生成总结时若被中断，回滚只会撤销这一段未完成的 AI 回复，
+        # 而已经执行完的工具调用及其结果会被保留，避免模型下次重复执行同一操作。
+        # 注意提交点必须放在 pending 判断之后：有工具待确认时，会话状态尚未确定，
+        # 提前提交会让其他请求看到「有 tool_calls 但会话状态正常」的中间态
+        db.commit()
+
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
     logger.warning("Max iterations reached")
     db.commit()
