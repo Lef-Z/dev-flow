@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { useTypewriter } from '../hooks/useTypewriter'
 import type { ChatMessage } from '../types/chat'
 import { ToolCallCard } from './ToolCallCard'
 
@@ -18,16 +19,55 @@ interface MessageListProps {
   confirmingToolId: string | null
   hasMoreHistory: boolean
   loadingMore: boolean
+  // 正在流式输出的 AI 消息 index；null 表示当前没有流式输出
+  streamingIndex: number | null
+  // 停止生成按钮的回调
+  onStop: () => void
   // 每次用户发送消息时递增，强制消息区回到底部
   scrollToken: number
   onLoadOlder: () => void
   onConfirmTool: (toolCallId: string, confirm: boolean) => void
 }
 
+// 单条 AI 消息的正文渲染。
+// 正在流式输出的消息由 useTypewriter 平滑显示；历史消息直接渲染完整文本，不做动画
+function AiMessageContent({ message, streaming }: { message: ChatMessage; streaming: boolean }) {
+  const { visibleText, push, finish } = useTypewriter()
+  // 记录上一次推入队列的位置，保证每个片段只入队一次
+  const pushedLengthRef = useRef(0)
+
+  useEffect(() => {
+    const content = message.content ?? ''
+    if (streaming) {
+      // 只把新增的部分推入打字机队列，已经显示过的内容不重复处理
+      if (content.length > pushedLengthRef.current) {
+        push(content.slice(pushedLengthRef.current))
+        pushedLengthRef.current = content.length
+      }
+    } else {
+      // 流结束：立即显示全部剩余内容
+      finish()
+    }
+  }, [message.content, streaming, push, finish])
+
+  // 非流式消息直接显示完整内容；流式消息显示打字机已经吐出的部分
+  const text = streaming ? visibleText : (message.content ?? '')
+  if (!text) {
+    return null
+  }
+  return (
+    <div className="markdown-body">
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown>
+    </div>
+  )
+}
+
 export function MessageList(props: MessageListProps) {
-  const { messages, sending, confirmingToolId, scrollToken } = props
+  const { messages, sending, streamingIndex, confirmingToolId, scrollToken } = props
   // 滚动容器，scrollTo 的目标
   const containerRef = useRef<HTMLDivElement>(null)
+  // 内层内容容器，ResizeObserver 监听它的高度变化
+  const contentRef = useRef<HTMLDivElement>(null)
   // 列表末尾的锚点，目前仅用于保证容器内容撑开，保留以便将来扩展
   const bottomRef = useRef<HTMLDivElement>(null)
   // 上一次渲染时最后一条消息的标识，用来判断是否发生了「尾部追加」
@@ -36,6 +76,14 @@ export function MessageList(props: MessageListProps) {
   const pinnedRef = useRef(true)
   // 是否显示「有新消息」悬浮按钮
   const [showJumpButton, setShowJumpButton] = useState(false)
+
+  // 最后一条消息是否有正在自动执行的工具。执行期间用它抑制「正在输入」动画，
+  // 因为此时工具卡片自己会显示「执行中」状态。
+  // 注意只看 running 而不看 pending：等待用户确认时保留动画，给用户「正在等待」的提示
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : null
+  const lastMessageHasRunningTool = !!lastMessage
+    && lastMessage.type === 'ai'
+    && lastMessage.tool_calls.some((call) => call.status === 'running')
 
   // 距底部小于 80px 视为「停在底部」，给一点容差避免精确相等判断失效
   const isNearBottom = useCallback(() => {
@@ -124,6 +172,25 @@ export function MessageList(props: MessageListProps) {
     return () => cancelAnimationFrame(frame)
   }, [scrollToBottom])
 
+  // 打字机输出期间，最后一条消息的 index 不变，但内容高度会持续增长。
+  // 用 ResizeObserver 监听内容高度变化，配合 pinnedRef 实现「停在底部时自动跟随」
+  useEffect(() => {
+    const content = contentRef.current
+    if (!content || typeof ResizeObserver === 'undefined') {
+      return
+    }
+    const observer = new ResizeObserver(() => {
+      // 只有用户仍停在底部时才跟随；向上翻看历史时不打扰
+      if (pinnedRef.current) {
+        scrollToBottom('auto')
+      } else if (streamingIndex !== null) {
+        setShowJumpButton(true)
+      }
+    })
+    observer.observe(content)
+    return () => observer.disconnect()
+  }, [scrollToBottom, streamingIndex])
+
   return (
     // 外层 wrap 是 relative 容器，用来承载绝对定位的「有新消息」按钮；内层才是真正的滚动容器
     <div className="message-list-wrap">
@@ -134,6 +201,8 @@ export function MessageList(props: MessageListProps) {
         onTouchEnd={handleTouchEnd}
         onKeyDown={handleKeyDown}
       >
+      {/* 内层容器把所有消息包在一起，ResizeObserver 监听它的高度变化来实现打字机期间的自动跟随 */}
+      <div ref={contentRef}>
       {props.hasMoreHistory && (
         <div className="load-older">
           <button className="link-button" onClick={props.onLoadOlder} disabled={props.loadingMore}>
@@ -154,11 +223,7 @@ export function MessageList(props: MessageListProps) {
           <div className="message-row ai" key={`ai-${message.index}`}>
             <div className="message-avatar">AI</div>
             <div className="message-content">
-              {message.content && (
-                <div className="markdown-body">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{message.content}</ReactMarkdown>
-                </div>
-              )}
+              <AiMessageContent message={message} streaming={message.index === streamingIndex} />
               {message.tool_calls.map((toolCall) => (
                 <ToolCallCard
                   key={toolCall.id || `${message.index}-${toolCall.name}`}
@@ -172,8 +237,9 @@ export function MessageList(props: MessageListProps) {
           </div>
         )
       })}
-      {/* 发送中显示的「正在输入」动画，和乐观气泡互不影响：气泡是用户消息，动画代表 AI 正在处理 */}
-      {sending && (
+      {/* 发送中但还没有任何文字到达时显示「正在输入」动画；一旦有文字就开始打字机渲染。
+          工具自动执行期间（最后一条消息有 running 工具）不显示，避免与工具卡片的「执行中」状态重复 */}
+      {sending && streamingIndex === null && !lastMessageHasRunningTool && (
         <div className="message-row ai">
           <div className="message-avatar">AI</div>
           <div className="typing-indicator"><span></span><span></span><span></span></div>
@@ -181,6 +247,13 @@ export function MessageList(props: MessageListProps) {
       )}
       <div ref={bottomRef} />
       </div>
+      </div>
+      {/* 流式输出期间显示「停止生成」，点击后中止请求并保留已生成的内容 */}
+      {streamingIndex !== null && (
+        <button className="stop-generation" onClick={props.onStop}>
+          ■ 停止生成
+        </button>
+      )}
       {showJumpButton && (
         <button className="jump-to-latest" onClick={() => { scrollToBottom('smooth'); setShowJumpButton(false) }}>
           ↓ 有新消息

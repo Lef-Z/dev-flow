@@ -3,11 +3,14 @@
 //   GET    /chat/history           会话历史（offset 为绝对消息 index）
 //   POST   /chat/new               新建会话（只建会话 + system，不跑 agent）
 //   POST   /chat                   发送消息 / 带工具结果继续对话（user_message 可为 null）
+//   POST   /chat/stream            同上，但以 SSE 流式返回，前端据此做打字机效果
 //   POST   /chat/toolConfirm       确认或拒绝单个工具调用
 //   DELETE /chat/delete/{id}       软删除会话
 
 import { http } from './client'
+import { postSse } from './stream'
 import type {
+  ChatStreamEvent,
   Conversation,
   HistoryResponse,
   PageResponse,
@@ -49,6 +52,24 @@ export const chatApi = {
       provider: DEFAULT_PROVIDER,
     })
 
+  },
+
+  // 流式发送消息：逐事件回调，不返回聚合结果。
+  // 每个事件的结构由 types/chat.ts 中的 ChatStreamEvent 定义，调用方用 switch(event.type) 分发
+  streamMessage(
+    conversationId: string,
+    userMessage: string | null,
+    onEvent: (event: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return postSse('/chat/stream', {
+      conversation_id_str: conversationId,
+      user_message: userMessage,
+      provider: DEFAULT_PROVIDER,
+    }, {
+      onEvent: (event) => onEvent(event as ChatStreamEvent),
+      signal,
+    })
   },
 
   // 返回单个工具的执行结果（status + tool_result），前端用它更新对应卡片

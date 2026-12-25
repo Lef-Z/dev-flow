@@ -1,10 +1,10 @@
-// 单个会话的全部交互逻辑：历史加载 / 向上翻页 / 发送消息 / 工具确认。
-// 后端的 chat 接口是非流式的，一次请求只返回「本轮新增」的消息，所以前端需要自己维护完整消息列表。
+// 单个会话的全部交互逻辑：历史加载 / 向上翻页 / 发送消息 / 工具确认 / 停止生成。
+// 发送消息走流式接口（/chat/stream），前端根据事件逐步更新消息列表，形成打字机效果。
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { chatApi } from '../api/chat'
 import { getErrorMessage, isStatusError } from './useConversations'
-import type { ChatMessage, Conversation, ConversationStatus } from '../types/chat'
+import type { ChatStreamEvent, ChatMessage, Conversation, ConversationStatus } from '../types/chat'
 
 // 每次从 history 接口拉取的最大条数，与后端 limit 上限（500）对齐，取 100 兼顾首屏速度与翻页次数
 const HISTORY_LIMIT = 100
@@ -25,6 +25,12 @@ interface UseConversationResult {
   // 是否还有更早的消息可以加载（用于显示「加载更早的消息」按钮）
   hasMoreHistory: boolean
   sending: boolean
+  // 是否正在接收流式响应。与 sending 分开：工具确认后继续对话时 sending 为 false，但流仍在进行
+  streaming: boolean
+  // 当前正在流式输出的 AI 消息 index，MessageList 据此决定哪条消息需要打字机渲染
+  streamingIndex: number | null
+  // 停止当前正在进行的流式生成
+  stopGeneration: () => void
   // 正在确认中的工具 id，用于禁用同一张卡片上的按钮并显示「执行中…」
   confirmingToolId: string | null
   error: string | null
@@ -68,6 +74,8 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
   const [loadingMore, setLoadingMore] = useState(false)
   const [hasMoreHistory, setHasMoreHistory] = useState(false)
   const [sending, setSending] = useState(false)
+  // 正在流式接收的 AI 消息序号；null 表示当前没有进行中的流
+  const [streamingIndex, setStreamingIndex] = useState<number | null>(null)
   const [confirmingToolId, setConfirmingToolId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -79,6 +87,8 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
   const optimisticIndexRef = useRef(-1)
   const sendingRef = useRef(sending)
   sendingRef.current = sending
+  // 取消当前流式请求的控制器。用户点击「停止生成」或切换会话时调用 abort()
+  const abortRef = useRef<AbortController | null>(null)
   const messagesRef = useRef(messages)
   messagesRef.current = messages
 
@@ -143,6 +153,93 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
     }
   }, [conversation, loadingMore, loadingHistory, messages])
 
+  // 把一个流式事件应用到本地消息列表。
+  // 所有用 setMessages 的地方都返回全新数组，方便 React 按引用判断是否需要重渲染
+  const applyStreamEvent = useCallback((event: ChatStreamEvent) => {
+    switch (event.type) {
+      case 'user_message': {
+        // 用服务端返回的真实消息替换本地乐观气泡，保证 index 与数据库一致
+        const realMessage: ChatMessage = {
+          conversation_id: null,
+          index: event.index,
+          type: 'human',
+          content: event.content,
+          tool_calls: [],
+          created_at: event.created_at,
+        }
+        setMessages((prev) => mergeMessages(prev.filter((item) => !item.optimistic), [realMessage]))
+        break
+      }
+      case 'message_start': {
+        // 新的 AI 消息开始：插入一条空气泡，后续的 content_delta 会填充它
+        const emptyAi: ChatMessage = {
+          conversation_id: null,
+          index: event.index,
+          type: 'ai',
+          content: '',
+          tool_calls: [],
+          created_at: event.created_at,
+        }
+        setMessages((prev) => mergeMessages(prev, [emptyAi]))
+        setStreamingIndex(event.index)
+        break
+      }
+      case 'content_delta': {
+        // 文字片段追加到对应消息。实际渲染交给打字机 hook 平滑处理，这里只更新数据源
+        setMessages((prev) => prev.map((message) => (
+          message.index === event.index
+            ? { ...message, content: (message.content ?? '') + event.delta }
+            : message
+        )))
+        break
+      }
+      case 'message_end': {
+        // 流结束：用服务端的最终文本覆盖本地累积值，纠正打字机动画期间可能的偏差
+        setMessages((prev) => prev.map((message) => (
+          message.index === event.index ? { ...message, content: event.content } : message
+        )))
+        // 同时结束这条消息的打字机状态：否则 message_end 的完整文本会被当作新片段重新播放
+        setStreamingIndex((prev) => (prev === event.index ? null : prev))
+        break
+      }
+      case 'tool_call': {
+        // 工具调用卡片出现，状态为「执行中」；随后 tool_result 会更新它的状态和输出
+        setMessages((prev) => prev.map((message) => (
+          message.index === event.index
+            ? { ...message, tool_calls: [...message.tool_calls, event.tool_call] }
+            : message
+        )))
+        break
+      }
+      case 'tool_result': {
+        // 更新对应工具卡片。pending 表示需要用户确认，success / error 表示已经执行完毕
+        setMessages((prev) => prev.map((message) => {
+          if (message.index !== event.index) {
+            return message
+          }
+          return {
+            ...message,
+            tool_calls: message.tool_calls.map((call) => (
+              call.id === event.tool_call.id
+                ? { ...call, status: event.tool_call.status, tool_result: event.tool_call.tool_result }
+                : call
+            )),
+          }
+        }))
+        // 待确认状态立即生效，让输入框尽早禁用，避免用户在 pending 期间继续发消息
+        if (event.tool_call.status === 'pending') {
+          setStatus('pending')
+        }
+        break
+      }
+      case 'done': {
+        // 本轮结束：同步会话状态。pending 意味着有工具等待确认，输入框应保持禁用
+        setStatus(event.status)
+        break
+      }
+    }
+  }, [])
+
   // 发送用户消息。返回值表示是否发送成功，Composer 据此决定是否把原文回填到输入框
   const sendMessage = useCallback(async (text: string) => {
     const trimmed = text.trim()
@@ -164,14 +261,32 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
     setMessages((prev) => [...prev, optimisticMessage])
     setSending(true)
     setError(null)
+    // 每次发送创建独立的取消控制器，停止生成或切换会话时中止请求
+    const controller = new AbortController()
+    abortRef.current = controller
+    // 乐观气泡是否已被服务端的真实消息替换。停止生成时据此判断是否需要撤回乐观气泡
+    let optimisticReplaced = false
     try {
-      const data = await chatApi.sendMessage(target.id, trimmed)
-      // 用服务端返回的真实消息替换乐观气泡；按 index 合并时自然去重
-      setMessages((prev) => mergeMessages(prev.filter((item) => !item.optimistic), data.chat_messages))
-      setStatus(data.status)
+      // 流式发送：事件由 applyStreamEvent 逐个应用到消息列表
+      await chatApi.streamMessage(target.id, trimmed, (event) => {
+        if (event.type === 'user_message') {
+          optimisticReplaced = true
+        }
+        applyStreamEvent(event)
+      }, controller.signal)
       onMessagesChanged?.()
       return true
     } catch (e) {
+      // 用户主动停止：保留已经收到的 AI 内容，不视为错误
+      if (controller.signal.aborted) {
+        // 但如果用户消息还没被服务端确认就停止了，后端会回滚这条消息，
+        // 此时需要撤回乐观气泡并让输入框回填原文，保证界面与数据库一致
+        if (!optimisticReplaced) {
+          setMessages((prev) => prev.filter((item) => item.index !== optimisticIndex))
+          return false
+        }
+        return true
+      }
       // 发送失败：撤回乐观气泡，返回 false 让输入框回填原文以便重试
       setMessages((prev) => prev.filter((item) => item.index !== optimisticIndex))
       setError(getErrorMessage(e))
@@ -180,9 +295,11 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
       }
       return false
     } finally {
+      abortRef.current = null
+      setStreamingIndex(null)
       setSending(false)
     }
-  }, [loadHistory, onMessagesChanged])
+  }, [applyStreamEvent, loadHistory, onMessagesChanged])
 
   // 处理工具确认（同意 / 拒绝）。
   // 后端 toolConfirm 只执行这一个工具并返回结果，不会自动继续对话；
@@ -214,10 +331,16 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
       // 本条 AIMessage 上的全部工具都处理完（同意或拒绝）后，由前端再调一次 chat 接口继续对话
       if (!hasPendingToolCall(nextMessages)) {
         setStatus('active')
-        // user_message 传 null：告诉后端这只是「带着工具结果继续」，不要新增用户消息
-        const data = await chatApi.sendMessage(target.id, null)
-        setMessages((prev) => mergeMessages(prev, data.chat_messages))
-        setStatus(data.status)
+        // user_message 传 null：告诉后端这只是「带着工具结果继续」，不要新增用户消息。
+        // 这里同样走流式接口，保证工具确认后的回复也有打字机效果
+        const controller = new AbortController()
+        abortRef.current = controller
+        try {
+          await chatApi.streamMessage(target.id, null, applyStreamEvent, controller.signal)
+        } finally {
+          abortRef.current = null
+          setStreamingIndex(null)
+        }
         onMessagesChanged?.()
       }
     } catch (e) {
@@ -228,13 +351,24 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
     } finally {
       setConfirmingToolId(null)
     }
-  }, [loadHistory, onMessagesChanged])
+  }, [applyStreamEvent, loadHistory, onMessagesChanged])
+
+  // 停止当前流式生成：中止 fetch 请求。后端会保留已经完整落库的消息，只丢弃正在流式输出的那一条
+  const stopGeneration = useCallback(() => {
+    abortRef.current?.abort()
+  }, [])
+
+  // 切换会话或组件卸载时，中止进行中的流，避免旧会话的事件写进新会话的消息列表
+  useEffect(() => () => {
+    abortRef.current?.abort()
+  }, [conversation?.id])
 
   const clearError = useCallback(() => setError(null), [])
 
   return {
     messages, status, loadingHistory, loadingMore, hasMoreHistory,
-    sending, confirmingToolId, error,
-    loadOlder, sendMessage, confirmTool, clearError,
+    // streaming 由 streamingIndex 推导：只要有一条 AI 消息正在输出，就视为流式进行中
+    sending, streaming: streamingIndex !== null, streamingIndex, confirmingToolId, error,
+    loadOlder, sendMessage, stopGeneration, confirmTool, clearError,
   }
 }

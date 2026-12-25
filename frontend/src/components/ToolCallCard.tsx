@@ -16,6 +16,7 @@ interface ToolCallCardProps {
 
 // 状态徽标文案，与后端 ToolCallSchema.status 对应
 const STATUS_LABEL: Record<ToolCall['status'], string> = {
+  running: '执行中',
   pending: '待确认',
   success: '成功',
   error: '失败',

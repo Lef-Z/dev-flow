@@ -308,6 +308,11 @@ button {
   white-space: nowrap;
 }
 
+.badge.running {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
 .badge.pending {
   background: var(--warning-soft);
   color: var(--warning);
@@ -358,6 +363,27 @@ button {
 .jump-to-latest:hover {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+/* 流式输出期间的「停止生成」按钮，悬浮在消息区底部中央 */
+.stop-generation {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+.stop-generation:hover {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 .load-older {

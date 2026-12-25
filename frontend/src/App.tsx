@@ -67,8 +67,8 @@ export default function App() {
   // 当前会话的全部交互逻辑（历史、发送、工具确认）
   const {
     messages, status, loadingMore, hasMoreHistory,
-    sending, confirmingToolId, error: chatError,
-    loadOlder, sendMessage, confirmTool, clearError,
+    sending, streaming, streamingIndex, confirmingToolId, error: chatError,
+    loadOlder, sendMessage, stopGeneration, confirmTool, clearError,
   } = useConversation({ conversation: activeConversation, onMessagesChanged: handleMessagesChanged })
 
   // 侧边栏折叠状态持久化，刷新后保持
@@ -134,7 +134,7 @@ export default function App() {
     [messages],
   )
 
-  const composerDisabled = !activeConversation || sending || pendingTools
+  const composerDisabled = !activeConversation || sending || streaming || pendingTools
   // 输入框占位文案按状态区分，给用户明确的下一步提示
   const composerPlaceholder = !activeConversation
     ? '请先选择或新建一个对话'
@@ -216,14 +216,16 @@ export default function App() {
               confirmingToolId={confirmingToolId}
               hasMoreHistory={hasMoreHistory}
               loadingMore={loadingMore}
+              streamingIndex={streamingIndex}
               // 每次发送前递增 scrollToken，通知 MessageList 强制回到底部
               scrollToken={scrollToken}
               onLoadOlder={() => { void loadOlder() }}
+              onStop={stopGeneration}
               onConfirmTool={(toolCallId, confirm) => { void confirmTool(toolCallId, confirm) }}
             />
             <Composer
               disabled={composerDisabled}
-              busy={sending}
+              busy={sending || streaming}
               placeholder={composerPlaceholder}
               // 发送失败时 sendMessage 返回 false，Composer 会把原文回填到输入框
               onSend={async (text) => {
