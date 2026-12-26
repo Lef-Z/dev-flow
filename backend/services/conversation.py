@@ -28,6 +28,24 @@ CONTEXT_SUMMARY_PREFIX = (
 )
 
 
+def is_pending_placeholder(message: ToolMessage) -> bool:
+    """判断 ToolMessage 是否为「等待用户确认」的占位记录。
+
+    LangChain 的 ToolMessage.status 只允许 success / error，无法直接表达「等待确认」，
+    所以这个状态存在 additional_kwargs["pending"] 里。工具确认接口和前端 DTO 映射都依赖它。
+    """
+    return bool(message.additional_kwargs.get("pending"))
+
+
+def is_interrupted_placeholder(message: ToolMessage) -> bool:
+    """判断 ToolMessage 是否为「被用户中断」的占位记录。
+
+    工具执行前会先写入一条中断占位并提交，正常执行后替换为真实结果；
+    如果这一轮被中断，占位就作为最终结果保留下来。
+    """
+    return bool(message.additional_kwargs.get("interrupted"))
+
+
 def build_context_messages(messages: list[BaseMessage], context_summary: str | None) -> list[BaseMessage]:
     """组装发给模型的消息列表：messages[0] 视为 system 指令，有摘要时在其后插入一条 SystemMessage。
 
@@ -69,6 +87,48 @@ class ConversationMeta():
         # conversation中的消息数量+1
         self.conversation.message_count += 1
         self.new_chat_messages.append(chatMessage)
+
+    def replace_message(self, db: Session, index: int, message: BaseMessage) -> None:
+        """用新的消息内容替换指定 index 的已有消息。
+
+        用于工具占位机制：AIMessage 落库时会为每个 tool_call 写入一条「被中断」的占位
+        ToolMessage 并提交，工具真正执行后再把占位替换为真实结果。替换而不是新增，
+        保证 index 稳定，前端渲染顺序不会跳变。
+        """
+        chat_message = db.query(ChatMessage).filter(
+            ChatMessage.conversation_id == self.conversation.id,
+            ChatMessage.index == index,
+        ).first()
+        if not chat_message:
+            raise RuntimeError(f"替换消息失败：会话 {self.conversation.id} 中不存在 index={index} 的消息")
+
+        chat_message.payload = message_to_dict(message)
+        chat_message.type = message.type
+        db.flush()
+
+        # 同步更新内存中的消息列表，保证后续发给模型的上下文与数据库一致
+        for position, existing in enumerate(self.messages):
+            if getattr(existing, "tool_call_id", None) == getattr(message, "tool_call_id", None):
+                self.messages[position] = message
+                break
+        else:
+            self.messages.append(message)
+
+    def find_message_index(self, db: Session, tool_call_id: str) -> int | None:
+        """按 tool_call_id 查找对应 ToolMessage 在会话中的 index。
+
+        用于工具确认：pending 占位消息在流式请求中落库，确认时需要定位它并替换为真实结果。
+        直接查数据库而不是遍历内存列表，因为两者在压缩后可能不一致。
+        """
+        chat_message = db.query(ChatMessage).filter(
+            ChatMessage.conversation_id == self.conversation.id,
+            ChatMessage.type == "tool",
+        ).all()
+        for record in chat_message:
+            message = _message_from_dict(record.payload)
+            if isinstance(message, ToolMessage) and message.tool_call_id == tool_call_id:
+                return record.index
+        return None
 
 
 def add_new_conversation(
@@ -138,6 +198,7 @@ def stable_invalid_tool_call_id(ai_index: int, ordinal: int) -> str:
 
 
 def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSchema]:
+    """把数据库消息转换成前端 DTO。"""
     messages_schema: list[ChatMessageSchema] = []
 
     for chat_message in chat_messages:
@@ -214,7 +275,14 @@ def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSche
                 continue
 
             tool_call.tool_result=message.text
-            tool_call.status=message.status
+            # 数据库里的 status 只有 success / error，「等待确认」和「被中断」
+            # 存在 additional_kwargs 中，这里转换成前端使用的状态值
+            if is_pending_placeholder(message):
+                tool_call.status = "pending"
+            elif is_interrupted_placeholder(message):
+                tool_call.status = "interrupted"
+            else:
+                tool_call.status = message.status
         else:
             raise RuntimeError(f"无法识别的消息类型：{message.type}")
 

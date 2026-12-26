@@ -280,6 +280,31 @@ async def run_agent(
             yield DoneEvent(status=conversation_meta.conversation.status, finish_reason="completed")
             return
 
+        # 工具占位机制：为每个 tool_call 预先写入一条「被中断」的 ToolMessage 并立即提交。
+        #
+        # 这样做的目的是让数据库在任何时刻都保持结构完整：AIMessage 的每个 tool_call 都有
+        # 对应的 ToolMessage。如果后续工具正常执行，占位会被替换成真实结果；如果用户中断，
+        # 占位内容恰好就是正确的描述，无需在读取历史时再做识别和拼接。
+        #
+        # 占位内容不是「待执行」而是「被中断」，因为写入时无法预知会不会中断：
+        # 正常执行时它会被覆盖，用户永远看不到；中断时它就是最终结果。
+        placeholder_indexes: dict[str, int] = {}
+        for tool_call in response.tool_calls:
+            conversation_meta.add_new_message(db, ToolMessage(
+                content=f"Error: 工具 {tool_call['name']} 在执行过程中被用户中断，未产生结果。",
+                tool_call_id=tool_call["id"],
+                # LangChain 的 ToolMessage.status 只接受 success / error，
+                # 中断语义通过 additional_kwargs 标记，由 messages_to_schema 转换成前端的 interrupted 状态
+                status="error",
+                additional_kwargs={"interrupted": True},
+            ))
+            # 记录占位消息的 index，工具执行后用它定位要替换的记录
+            placeholder_indexes[tool_call["id"]] = conversation_meta.new_chat_messages[-1].index
+
+        # AIMessage 和它的全部占位消息作为一个事务提交。
+        # 之后无论哪个工具被中断，数据库里都是「AI 请求了这些工具 + 每个都有结果」的完整结构
+        db.commit()
+
         pending = False
 
         for tool_call in response.tool_calls:
@@ -302,6 +327,15 @@ async def run_agent(
 
             if tool_status == ToolStatus.PENDING:
                 pending = True
+                # 需要用户确认：把占位替换为 pending 状态，保留到用户通过 toolConfirm 处理
+                conversation_meta.replace_message(db, placeholder_indexes[tool_call["id"]], ToolMessage(
+                    content="等待用户确认",
+                    tool_call_id=tool_call["id"],
+                    # LangChain 的 ToolMessage.status 只接受 success / error，
+                    # 「等待确认」通过 additional_kwargs 标记，由 messages_to_schema 转换成前端的 pending 状态
+                    status="error",
+                    additional_kwargs={"pending": True},
+                ))
                 # 需要用户确认：会话转入 pending，卡片上的「同意 / 拒绝」按钮由前端据此状态渲染
                 yield ToolResultEvent(
                     index=ai_index,
@@ -316,7 +350,8 @@ async def run_agent(
 
             # 将结果包装进 ToolMessage 并回传
             tool_status_value = "error" if tool_status == ToolStatus.BLOCKED else "success"
-            conversation_meta.add_new_message(db, ToolMessage(
+            # 用真实结果替换占位消息，index 保持不变
+            conversation_meta.replace_message(db, placeholder_indexes[tool_call["id"]], ToolMessage(
                 content=str(tool_result),
                 tool_call_id=tool_call["id"],
                 status=tool_status_value
@@ -332,19 +367,19 @@ async def run_agent(
                     tool_result=str(tool_result),
                 ),
             )
+            # 细粒度提交：每执行完一个有结果的工具就持久化一次。
+            # 这样后续工具或 AI 总结被中断时，回滚只影响未提交的部分，
+            # 已经产生的工具副作用在数据库中有对应记录，模型不会重复执行同一操作。
+            # 这一点对将来放开 write/edit/bash 的确认尤其重要：它们的副作用无法撤销，
+            # 一旦执行就必须留下记录。
+            # 并发安全由会话锁保证：同一会话的请求串行执行，其他请求看不到提交之间的中间态
+            db.commit()
 
         if pending:
             conversation_meta.conversation.status = ConversationStatus.PENDING
             db.commit()
             yield DoneEvent(status=ConversationStatus.PENDING, finish_reason="pending")
             return
-
-        # 本轮的全部工具都已处理完且没有待确认项：在此建立事务边界。
-        # 之后模型生成总结时若被中断，回滚只会撤销这一段未完成的 AI 回复，
-        # 而已经执行完的工具调用及其结果会被保留，避免模型下次重复执行同一操作。
-        # 注意提交点必须放在 pending 判断之后：有工具待确认时，会话状态尚未确定，
-        # 提前提交会让其他请求看到「有 tool_calls 但会话状态正常」的中间态
-        db.commit()
 
     # 上限用于防止模型陷入无限工具调用，并不是正常完成条件。
     logger.warning("Max iterations reached")

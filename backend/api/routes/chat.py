@@ -25,7 +25,9 @@ from schemas.exceptions import (
     ConversationNotFoundError, ConversationStatusError, ToolConfirmError, InvalidAgentError
 )
 from schemas.stream import ErrorEvent
-from services.conversation import add_new_conversation, get_session_history, messages_to_schema
+from services.conversation import (
+    add_new_conversation, get_session_history, messages_to_schema, is_pending_placeholder,
+)
 from tools.tool_executor import ToolStatus, execute_tool
 from utils.conversation_lock import conversation_lock, conversation_lock_dependency
 from utils.uuid import uuid_or_none
@@ -254,14 +256,19 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
         if not agent:
             raise InvalidAgentError(conversation_meta.conversation.agent_name)
 
-        # 已调用工具数量，用于和ai请求的工具调用数量做比较，确认是否所有工具调用都已处理
+        # 已确认的工具数量，用于和 AI 请求的工具调用数量比较，判断是否全部处理完。
+        # 只统计已有结果的（success / error），pending 占位不算，否则会误判为已处理
         tool_called_num = 0
 
         for message in reversed(conversation_meta.messages):
             if isinstance(message, ToolMessage):
                 if message.tool_call_id == payload.tool_call_id:
-                    raise ToolConfirmError("工具已确认过，无需再次确认")
-                tool_called_num += 1
+                    # 同一个 tool_call 已有结果，说明之前确认过
+                    if not is_pending_placeholder(message):
+                        raise ToolConfirmError("工具已确认过，无需再次确认")
+                    continue
+                if not is_pending_placeholder(message):
+                    tool_called_num += 1
 
             elif isinstance(message, AIMessage):
                 tool_call = next((x for x in message.tool_calls if x["id"] == payload.tool_call_id), None)
@@ -275,8 +282,11 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
                         tool_call["name"], tool_call["args"], agent.tool_map, conversation_meta.conversation.workspace, True
                     )
 
-                # 将结果包装进 ToolMessage
-                conversation_meta.add_new_message(db, ToolMessage(
+                # 定位 pending 占位消息并用确认结果替换，index 保持不变
+                placeholder_index = conversation_meta.find_message_index(db, tool_call["id"])
+                if placeholder_index is None:
+                    raise ToolConfirmError("找不到该工具的待确认记录，请刷新后重试")
+                conversation_meta.replace_message(db, placeholder_index, ToolMessage(
                     content=str(tool_result),
                     tool_call_id=tool_call["id"],
                     status="error" if tool_status == ToolStatus.BLOCKED else "success"
@@ -311,6 +321,12 @@ async def compact(payload: CompactRequest, db: Session = Depends(get_db)) -> dic
         conversation_meta = get_session_history(db, conversation_id)
         if not conversation_meta:
             raise ConversationNotFoundError()
+
+        # 与 chat 接口保持一致：只有 active 状态才能压缩。
+        # pending 时会话里存在「等待确认」的工具占位，压缩会把它连同所属的 AIMessage 一起
+        # 压成摘要，既让摘要描述一个尚未发生的操作，也可能把 AIMessage 和它的占位拆开
+        if conversation_meta.conversation.status != ConversationStatus.ACTIVE:
+            raise ConversationStatusError("会话状态非active，不可压缩")
 
         if len(conversation_meta.messages) < (KEEP_RECENT + 1):
             return {"result": False, "reason": "消息数过少，未执行压缩"}

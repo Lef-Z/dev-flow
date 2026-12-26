@@ -24,9 +24,13 @@ class ToolCallSchema(BaseModel):
     id: str
     name: str
     args: dict[str, Any]
-    # running 只在流式接口的 tool_call 事件中出现，表示工具正在自动执行。
+    # status 含义：
+    # - running：工具正在自动执行（仅流式接口的 tool_call 事件中出现）
+    # - pending：等待用户确认
+    # - interrupted：该轮被用户中断，工具没有留下结果（仅 history 接口会出现）
+    # - success / error：已执行完毕
     # history / toolConfirm 接口读取的是数据库，不存在「正在执行」的中间状态，不会返回 running
-    status: Literal["success", "error", "pending", "running"]
+    status: Literal["success", "error", "pending", "running", "interrupted"]
     tool_result: str | None = None
 
 class ChatMessageSchema(BaseModel):
