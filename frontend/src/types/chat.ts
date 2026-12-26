@@ -6,12 +6,13 @@ export type ConversationStatus = 'active' | 'pending' | 'error' | 'deleted'
 
 // 一次工具调用。后端会把 ToolMessage 的结果合并进所属 AIMessage 的 tool_calls，
 // 所以前端只需要处理 human / ai 两种消息，工具单独渲染成卡片。
-// status 含义：running 自动执行中（仅流式接口出现）；pending 等待用户确认；success / error 已执行完毕
+// status 含义：running 自动执行中（仅流式接口出现）；pending 等待用户确认；
+// interrupted 该轮被中断、工具没有结果（仅 history 接口出现）；success / error 已执行完毕
 export interface ToolCall {
   id: string
   name: string
   args: Record<string, unknown>
-  status: 'success' | 'error' | 'pending' | 'running'
+  status: 'success' | 'error' | 'pending' | 'running' | 'interrupted'
   tool_result: string | null
 }
 

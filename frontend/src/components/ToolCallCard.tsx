@@ -18,6 +18,7 @@ interface ToolCallCardProps {
 const STATUS_LABEL: Record<ToolCall['status'], string> = {
   running: '执行中',
   pending: '待确认',
+  interrupted: '已中断',
   success: '成功',
   error: '失败',
 }

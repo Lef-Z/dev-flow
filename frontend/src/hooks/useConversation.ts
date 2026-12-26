@@ -94,12 +94,15 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
 
   // 加载会话尾部历史。history 接口的 offset 是「绝对消息 index」而非页码，
   // 窗口为 [offset, offset + limit - 1]，所以要先用 message_count 算出尾部窗口的起点
-  const loadHistory = useCallback(async (target: Conversation) => {
+  // forceTail：忽略 message_count，直接从 0 开始拉取。
+  // 用于中断后的恢复：此时数据库可能已经回滚，侧边栏里的 message_count 是旧值，
+  // 按它计算偏移量可能漏掉消息，所以改为从头发起，由 limit 保证只取尾部
+  const loadHistory = useCallback(async (target: Conversation, forceTail = false) => {
     setLoadingHistory(true)
     setError(null)
     try {
       // 历史接口的 offset 是绝对消息 index；首屏需要拿到尾部，所以从 message_count - limit 开始
-      const offset = Math.max(0, target.message_count - HISTORY_LIMIT)
+      const offset = forceTail ? 0 : Math.max(0, target.message_count - HISTORY_LIMIT)
       const data = await chatApi.getHistory(target.id, offset)
       setMessages(data.chat_messages)
       setStatus(data.status)
@@ -277,15 +280,14 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
       onMessagesChanged?.()
       return true
     } catch (e) {
-      // 用户主动停止：保留已经收到的 AI 内容，不视为错误
+      // 用户主动停止：不视为错误
       if (controller.signal.aborted) {
-        // 但如果用户消息还没被服务端确认就停止了，后端会回滚这条消息，
-        // 此时需要撤回乐观气泡并让输入框回填原文，保证界面与数据库一致
-        if (!optimisticReplaced) {
-          setMessages((prev) => prev.filter((item) => item.index !== optimisticIndex))
-          return false
-        }
-        return true
+        // 后端的回滚范围取决于中断位置：可能整轮回滚（包括用户消息），
+        // 也可能保留已提交的工具轮次。前端无法准确推断，所以以数据库为准重新加载，
+        // 避免界面显示的内容和数据库不一致（刷新后消失会让用户困惑）
+        await loadHistory(target, true)
+        // 用户消息未落库时返回 false，让输入框回填原文方便重新发送
+        return optimisticReplaced
       }
       // 发送失败：撤回乐观气泡，返回 false 让输入框回填原文以便重试
       setMessages((prev) => prev.filter((item) => item.index !== optimisticIndex))

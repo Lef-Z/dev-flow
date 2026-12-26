@@ -233,6 +233,10 @@ export function MessageList(props: MessageListProps) {
                   onConfirm={props.onConfirmTool}
                 />
               ))}
+              {/* 该轮被用户中断：工具没有留下结果，明确告知用户这一轮没有正常完成 */}
+              {message.tool_calls.some((call) => call.status === 'interrupted') && (
+                <div className="interrupted-notice">生成已中断</div>
+              )}
             </div>
           </div>
         )

@@ -308,6 +308,19 @@ button {
   white-space: nowrap;
 }
 
+.interrupted-notice {
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--text-faint);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.badge.interrupted {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+}
+
 .badge.running {
   background: var(--accent-soft);
   color: var(--accent);
