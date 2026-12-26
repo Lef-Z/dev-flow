@@ -118,7 +118,10 @@ async def compact_messages(db: Session, conversation_meta: ConversationMeta, llm
 
     # 摘要要求高密度、字面精确，输出不应过长，单独给一个较小的上限。
     # get_llm 内部是同步的配置读取 / token 刷新 / 浏览器授权，放进线程池避免阻塞事件循环
-    summary = (await asyncio.to_thread(llm.get_llm, max_tokens=2048).ainvoke([
+    # 注意：asyncio.to_thread 返回的是协程，必须先 await 拿到模型实例，再调用 ainvoke。
+    # 写成 (await asyncio.to_thread(...).ainvoke(...)) 会在协程对象上取 ainvoke，导致 AttributeError
+    compact_llm = await asyncio.to_thread(llm.get_llm, max_tokens=2048)
+    summary = (await compact_llm.ainvoke([
         SystemMessage(content=agent.compact_prompt),
         HumanMessage(content=old_text)
     ])).text
