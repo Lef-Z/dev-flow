@@ -240,6 +240,12 @@ async def run_agent(
         # 更新token数
         tokens = get_total_tokens(response)
 
+        # 没有合法工具调用也没有非法调用时说明任务已完成
+        if not response.tool_calls and not response.invalid_tool_calls:        
+            db.commit()
+            yield DoneEvent(status=conversation_meta.conversation.status, finish_reason="completed")
+            return
+
         # 工具调用参数非法（如JSON被截断）时不会进入tool_calls。
         # 无论是否同时存在合法调用，都需要把错误回传给模型：否则模型不知道这些调用
         # 已经失败，且下一轮请求会缺少这些tool_call对应的结果，严格的接口会直接报错
@@ -273,15 +279,6 @@ async def run_agent(
                         tool_result=error_detail,
                     ),
                 )
-
-        # 没有合法工具调用：存在非法调用时继续下一轮让模型重试，否则说明任务已完成
-        if not response.tool_calls:
-            if response.invalid_tool_calls:
-                continue
-
-            db.commit()
-            yield DoneEvent(status=conversation_meta.conversation.status, finish_reason="completed")
-            return
 
         # 工具占位机制：为每个 tool_call 预先写入一条「被中断」的 ToolMessage 并立即提交。
         #
