@@ -9,6 +9,7 @@ __pycache__/
 # Runtime data
 tmp/
 *.db
+.dev-logs/
 
 # Editor / OS
 .idea/
