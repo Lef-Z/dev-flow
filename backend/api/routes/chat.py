@@ -256,9 +256,10 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
         if not agent:
             raise InvalidAgentError(conversation_meta.conversation.agent_name)
 
-        # 已确认的工具数量，用于和 AI 请求的工具调用数量比较，判断是否全部处理完。
-        # 只统计已有结果的（success / error），pending 占位不算，否则会误判为已处理
-        tool_called_num = 0
+        # 是否还有其他工具在等待确认。pending 占位都位于其所属 AIMessage 之后，
+        # 反向遍历会先经过这些占位再到达 AIMessage，所以可以在遍历时顺带记录，
+        # 不必在确认完成后重新扫描整个消息列表
+        has_pending = False
 
         for message in reversed(conversation_meta.messages):
             if isinstance(message, ToolMessage):
@@ -267,8 +268,9 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
                     if not is_pending_placeholder(message):
                         raise ToolConfirmError("工具已确认过，无需再次确认")
                     continue
-                if not is_pending_placeholder(message):
-                    tool_called_num += 1
+                # 与本次确认无关、但仍在等待确认的工具：会话需要保持 pending
+                if is_pending_placeholder(message):
+                    has_pending = True
 
             elif isinstance(message, AIMessage):
                 tool_call = next((x for x in message.tool_calls if x["id"] == payload.tool_call_id), None)
@@ -292,7 +294,11 @@ async def confirm_tool(payload: ToolConfirmRequest, db: Session = Depends(get_db
                     status="error" if tool_status == ToolStatus.BLOCKED else "success"
                 ))
 
-                if len(message.tool_calls) == tool_called_num + 1:
+                # 只要仍存在其他工具在等待确认，会话就继续保持 pending，等待用户逐个处理；
+                # 否则说明本轮工具都已有结果，会话转回 active，允许继续调用模型。
+                # 这里不再用「ToolMessage 数量 == tool_calls 数量」判断：非法工具调用
+                # 也会生成一条用于提醒模型重试的 ToolMessage，会被误计入导致提前转 active
+                if not has_pending:
                     conversation_meta.conversation.status = ConversationStatus.ACTIVE
                 db.commit()
 
