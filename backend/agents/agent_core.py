@@ -199,6 +199,11 @@ async def run_agent(
     # get_llm() 内部是同步的配置读取 / token 刷新 / 浏览器授权，放进线程池避免阻塞事件循环
     llm_with_tools = (await asyncio.to_thread(llm.get_llm)).bind_tools(list(agent.tool_map.values()))
 
+    # 连续若干轮只有非法工具调用（参数无法解析）时终止：模型可能陷入反复生成同样错误参数的循环，
+    # 用户对此无能为力，继续重试只会浪费token。一旦某轮有合法调用或直接回答就归零
+    invalid_tool_call_rounds = 0
+    MAX_INVALID_TOOL_CALL_ROUNDS = 3
+
     """运行 Agent，直到模型直接回答，或达到最大循环次数。"""
     # 每轮只有两种结果：模型直接回答，或要求执行一个/多个工具。
     for _ in range(max_iterations):
@@ -246,9 +251,16 @@ async def run_agent(
 
         # 没有合法工具调用也没有非法调用时说明任务已完成
         if not response.tool_calls and not response.invalid_tool_calls:        
+            invalid_tool_call_rounds = 0
             db.commit()
             yield DoneEvent(status=conversation_meta.conversation.status, finish_reason="completed")
             return
+
+        # 只有非法调用、没有合法调用的轮次计入连续失败；合法与非法并存时模型有正常的工具结果可参考，不算卡住
+        if response.invalid_tool_calls and not response.tool_calls:
+            invalid_tool_call_rounds += 1
+        else:
+            invalid_tool_call_rounds = 0
 
         # 工具调用参数非法（如JSON被截断）时不会进入tool_calls。
         # 无论是否同时存在合法调用，都需要把错误回传给模型：否则模型不知道这些调用
@@ -262,8 +274,10 @@ async def run_agent(
                 error_detail = invalid_tool_call.get("error") or "工具调用参数无法解析"
                 logger.warning("非法工具调用: %s | %s", invalid_tool_call.get("name"), error_detail)
                 invalid_id = invalid_tool_call.get("id") or stable_tool_call_id(ai_index, ordinal, prefix="invalid")
+                # 模型（ToolMessage.content）和用户（tool_result）看到同一份文案，避免两处各写各的产生分叉
+                error_message = f"Error: 工具调用参数无法解析，请重新发起这次工具调用。原因：{error_detail}"
                 conversation_meta.add_new_message(db, ToolMessage(
-                    content=f"Error: 工具调用参数无法解析，请重新发起这次工具调用。原因：{error_detail}",
+                    content=error_message,
                     tool_call_id=invalid_id,
                     status="error"
                 ))
@@ -280,9 +294,21 @@ async def run_agent(
                         name=invalid_tool_call.get("name") or "",
                         args=args if isinstance(args, dict) else {},
                         status="error",
-                        tool_result=error_detail,
+                        tool_result=error_message,
                     ),
                 )
+
+            # 连续多轮纯非法调用：模型已陷入循环，终止本轮而不是继续空转
+            if invalid_tool_call_rounds >= MAX_INVALID_TOOL_CALL_ROUNDS:
+                logger.warning(
+                    "连续 %s 轮仅产生非法工具调用，终止本轮对话", invalid_tool_call_rounds
+                )
+                db.commit()
+                yield DoneEvent(
+                    status=conversation_meta.conversation.status,
+                    finish_reason="invalid_tool_calls_limit",
+                )
+                return
 
         # 工具占位机制：为每个 tool_call 预先写入一条「被中断」的 ToolMessage 并立即提交。
         #

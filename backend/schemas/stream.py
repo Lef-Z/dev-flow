@@ -63,11 +63,11 @@ class ToolResultEvent(BaseModel):
 
 
 class DoneEvent(BaseModel):
-    """本轮对话结束。finish_reason 区分正常完成、等待工具确认和达到最大循环次数。"""
+    """本轮对话结束。finish_reason 区分正常完成、等待工具确认、达到最大循环次数和连续非法工具调用。"""
 
     type: Literal["done"] = "done"
     status: ConversationStatus
-    finish_reason: Literal["completed", "pending", "max_iterations"]
+    finish_reason: Literal["completed", "pending", "max_iterations", "invalid_tool_calls_limit"]
 
 
 class ErrorEvent(BaseModel):

@@ -100,7 +100,7 @@ export interface ToolResultEvent {
   tool_call: ToolCall
 }
 
-export type FinishReason = 'completed' | 'pending' | 'max_iterations'
+export type FinishReason = 'completed' | 'pending' | 'max_iterations' | 'invalid_tool_calls_limit'
 
 // 本轮对话结束
 export interface DoneEvent {
