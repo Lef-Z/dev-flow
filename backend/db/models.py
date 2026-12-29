@@ -8,6 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from constants import ConversationStatus
 from db.session import Base
+from db.type_decorators import StringEnum
 
 
 DEFAULT_CONVERSATION_TITLE = "默认会话"
@@ -19,7 +20,7 @@ class Conversation(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     title: Mapped[str] = mapped_column(String(300), default=DEFAULT_CONVERSATION_TITLE)  # 会话标题，与原始消息正文分开
-    status: Mapped[str] = mapped_column(String(80), default=ConversationStatus.ACTIVE, index=True)  # 会话生命周期状态
+    status: Mapped[ConversationStatus] = mapped_column(StringEnum(ConversationStatus), default=ConversationStatus.ACTIVE, index=True)  # 会话生命周期状态
     agent_name: Mapped[str] = mapped_column(String(80), default="base", index=True)  # 对话使用的agent
     workspace: Mapped[str] = mapped_column(Text, nullable=False)  # 会话的工作目录（已解析的绝对路径），工具的文件操作被限制在此目录内
     message_count: Mapped[int] = mapped_column(Integer, default=0)  # 维护的消息计数，不是 token 总量
