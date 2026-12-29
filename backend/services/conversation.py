@@ -188,13 +188,42 @@ def get_session_history(
     )
 
 
-def stable_invalid_tool_call_id(ai_index: int, ordinal: int) -> str:
-    """为缺少id的非法工具调用生成稳定的展示层id。
+def stable_tool_call_id(ai_index: int, ordinal: int, prefix: str = "call") -> str:
+    """为缺少id的工具调用生成稳定的合成id。
 
-    同一轮AIMessage内按出现次序编号，保证唯一且可复现；仅用于ToolMessage配对和
-    前端展示，不会写回AIMessage，也不会进入发给模型的消息内容。
+    以所属AIMessage的index和调用在其中的次序编号，保证同一会话内唯一且可复现。
+    LangChain允许单个工具调用不带id（不存在配对歧义），但本项目需要用id作为
+    ToolMessage配对键、占位消息的替换键，以及前端卡片的标识，所以统一补齐。
+    prefix 用于区分来源：合法调用补id用call，非法调用用invalid。
     """
-    return f"invalid-{ai_index}-{ordinal}"
+    return f"{prefix}-{ai_index}-{ordinal}"
+
+
+def normalize_tool_call_ids(message: AIMessage, ai_index: int) -> None:
+    """补齐 AIMessage.tool_calls 中缺失的 id，并拒绝重复 id。
+
+    单个工具调用时模型可以不返回id（LangChain允许），但后端和前端都把id当作唯一键使用：
+    ToolMessage配对、占位替换、SSE事件合并和toolConfirm定位都依赖它，
+    所以在落库前统一补成稳定值，避免下游到处处理None。
+
+    id重复则无法区分不同的工具调用，占位替换会互相覆盖，属于必须拒绝的异常。
+
+    只修改解析后的 tool_calls，不回写 additional_kwargs：
+    ChatOpenAI 构造 AIMessage 时直接传入 tool_calls / invalid_tool_calls，
+    additional_kwargs 中并不保存 tool_calls；而兼容路径（_backwards_compat_tool_calls）
+    会把原始条目按参数是否合法分流到两个列表，原始顺序与 tool_calls 不再一一对应，
+    按位置回写会把id写到错误的条目上。
+    """
+    seen: set[str] = set()
+    for ordinal, tool_call in enumerate(message.tool_calls):
+        call_id = tool_call.get("id")
+        if not call_id:
+            call_id = stable_tool_call_id(ai_index, ordinal)
+            tool_call["id"] = call_id
+            logger.warning("工具调用缺少id，已生成合成id：%s（工具 %s）", call_id, tool_call.get("name"))
+        if call_id in seen:
+            raise RuntimeError(f"同一轮工具调用中id重复：{call_id}")
+        seen.add(call_id)
 
 
 def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSchema]:
@@ -217,7 +246,7 @@ def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSche
         elif isinstance(message, AIMessage):
             tool_calls_schema = [
                 ToolCallSchema(
-                    id=tool_call["id"] or "",
+                    id=tool_call["id"],
                     name=tool_call["name"],
                     args=tool_call["args"],
                     status="pending"
@@ -237,7 +266,7 @@ def messages_to_schema(chat_messages: list[ChatMessage]) -> list[ChatMessageSche
                     args = {}
 
                 # 与run_agent写入ToolMessage时使用同一套id规则，保证能够配对
-                invalid_id = invalid_tool_call.get("id") or stable_invalid_tool_call_id(chat_message.index, ordinal)
+                invalid_id = invalid_tool_call.get("id") or stable_tool_call_id(chat_message.index, ordinal, prefix="invalid")
                 tool_calls_schema.append(ToolCallSchema(
                     id=invalid_id,
                     name=invalid_tool_call.get("name") or "",

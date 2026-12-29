@@ -21,7 +21,7 @@ from schemas.stream import (
     ContentDeltaEvent, DoneEvent, ChatStreamEvent, MessageEndEvent, MessageStartEvent,
     ToolCallEvent, ToolResultEvent, UserMessageEvent,
 )
-from services.conversation import ConversationMeta, build_context_messages, stable_invalid_tool_call_id
+from services.conversation import ConversationMeta, build_context_messages, normalize_tool_call_ids, stable_tool_call_id
 from tools.tool_executor import ToolStatus, execute_tool
 
 
@@ -231,6 +231,10 @@ async def run_agent(
         if not response:
             raise RuntimeError("大模型返回为空，请检查")
 
+        # 落库前补齐tool_call的id：后端配对、占位替换和前端卡片都把它当唯一键使用。
+        # ai_index此时已由message_count确定，与随后add_new_message分配的index一致
+        normalize_tool_call_ids(response, ai_index)
+
         # 必须先保存 assistant 消息，其中包含模型发出的 tool_call_id。
         conversation_meta.add_new_message(db, response)
         # AI 消息已落库：用最终完整文本通知前端，校正打字机动画期间的显示内容
@@ -257,7 +261,7 @@ async def run_agent(
             for ordinal, invalid_tool_call in enumerate(response.invalid_tool_calls):
                 error_detail = invalid_tool_call.get("error") or "工具调用参数无法解析"
                 logger.warning("非法工具调用: %s | %s", invalid_tool_call.get("name"), error_detail)
-                invalid_id = invalid_tool_call.get("id") or stable_invalid_tool_call_id(ai_index, ordinal)
+                invalid_id = invalid_tool_call.get("id") or stable_tool_call_id(ai_index, ordinal, prefix="invalid")
                 conversation_meta.add_new_message(db, ToolMessage(
                     content=f"Error: 工具调用参数无法解析，请重新发起这次工具调用。原因：{error_detail}",
                     tool_call_id=invalid_id,
