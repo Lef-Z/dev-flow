@@ -128,6 +128,12 @@ export type ChatStreamEvent =
 // toolConfirm 接口的返回：单个工具的执行结果
 export interface ToolConfirmResponse extends ToolCall {}
 
+// POST /chat/compact 的响应。result 为 false 时后端没有执行压缩，reason 说明原因（如消息数过少）
+export interface CompactResponse {
+  result: boolean
+  reason: string
+}
+
 // 归一化后的接口错误：status 为 HTTP 状态码（网络不通时为 0），detail 为可直接展示的文案
 export interface ApiError extends Error {
   status: number

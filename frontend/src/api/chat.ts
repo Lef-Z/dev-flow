@@ -5,12 +5,14 @@
 //   POST   /chat                   发送消息 / 带工具结果继续对话（user_message 可为 null）
 //   POST   /chat/stream            同上，但以 SSE 流式返回，前端据此做打字机效果
 //   POST   /chat/toolConfirm       确认或拒绝单个工具调用
+//   POST   /chat/compact           压缩当前会话的上下文（条件不满足时后端不执行，result 为 false）
 //   DELETE /chat/delete/{id}       软删除会话
 
 import { http } from './client'
 import { postSse } from './stream'
 import type {
   ChatStreamEvent,
+  CompactResponse,
   Conversation,
   HistoryResponse,
   PageResponse,
@@ -78,6 +80,14 @@ export const chatApi = {
       conversation_id_str: conversationId,
       tool_call_id: toolCallId,
       confirm,
+    })
+  },
+
+  // 压缩会话上下文。只有消息数 / token 数达到阈值后端才会真正压缩，否则 result 为 false 并在 reason 中说明
+  compactConversation(conversationId: string): Promise<CompactResponse> {
+    return http.post<CompactResponse>('/chat/compact', {
+      conversation_id_str: conversationId,
+      provider: DEFAULT_PROVIDER,
     })
   },
 

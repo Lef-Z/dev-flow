@@ -90,6 +90,7 @@ button {
 }
 
 .main {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -298,6 +299,33 @@ button {
 .header-time {
   color: var(--text-faint);
   font-size: 12px;
+}
+
+/* 顶栏的「压缩上下文」按钮：默认低调，hover 时才强调 */
+.compact-button {
+  color: var(--text-muted);
+}
+
+.compact-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 顶部轻提示：悬浮在顶栏下方居中，不占据布局空间，所以用绝对定位 */
+.toast {
+  position: absolute;
+  z-index: 10;
+  top: 60px;
+  left: 50%;
+  padding: 8px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: 0 4px 16px var(--shadow);
+  color: var(--text);
+  font-size: 13px;
+  transform: translateX(-50%);
+  white-space: nowrap;
 }
 
 /* ===== 徽标 ===== */
@@ -918,6 +946,11 @@ button {
 
   .header-time {
     display: none;
+  }
+
+  /* 窄屏下顶栏空间不够，按钮只保留文字并把更新时间隐藏（见上） */
+  .compact-button {
+    padding: 5px 8px;
   }
 
   .message-list {

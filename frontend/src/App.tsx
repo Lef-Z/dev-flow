@@ -45,6 +45,8 @@ export default function App() {
   const [scrollToken, setScrollToken] = useState(0)
   // 深浅色主题
   const { theme, toggleTheme } = useTheme()
+  // 顶部轻提示（toast）的内容；非 null 时显示，定时自动消失。当前只用于压缩结果反馈
+  const [toast, setToast] = useState<string | null>(null)
 
   // 从列表中找出当前会话对象；列表刷新后对象引用会变，但 id 不变，useConversation 内部按 id 判断是否重载
   const activeConversation = useMemo(
@@ -68,7 +70,8 @@ export default function App() {
   const {
     messages, status, loadingMore, hasMoreHistory,
     sending, streaming, streamingIndex, confirmingToolId, error: chatError,
-    loadOlder, sendMessage, stopGeneration, confirmTool, clearError,
+    compacting,
+    loadOlder, sendMessage, stopGeneration, confirmTool, compact, clearError,
   } = useConversation({ conversation: activeConversation, onMessagesChanged: handleMessagesChanged })
 
   // 侧边栏折叠状态持久化，刷新后保持
@@ -147,6 +150,25 @@ export default function App() {
     setShowNewModal(true)
   }, [])
 
+  // toast 显示 3 秒后自动消失。每次内容变化时重置定时器，避免连续两次提示时第一条被提前清掉
+  useEffect(() => {
+    if (!toast) {
+      return
+    }
+    const timer = window.setTimeout(() => { setToast(null) }, 3000)
+    return () => { window.clearTimeout(timer) }
+  }, [toast])
+
+  // 压缩当前会话上下文。成功与否都用 toast 反馈：
+  // result 为 false 时后端没有执行压缩（如消息数过少），直接展示它给的 reason
+  const handleCompact = useCallback(async () => {
+    const result = await compact()
+    if (!result) {
+      return
+    }
+    setToast(result.result ? '上下文已压缩' : result.reason)
+  }, [compact])
+
   return (
     <div className="app">
       {/* 左侧：会话列表侧边栏 */}
@@ -179,13 +201,24 @@ export default function App() {
               </button>
             )}
           </div>
-          {/* 右侧状态区：待确认徽标、更新时间、主题切换 */}
+          {/* 右侧状态区：待确认徽标、更新时间、压缩按钮、主题切换 */}
           <div className="header-actions">
             {status === 'pending' && <span className="badge pending">待确认</span>}
             {activeConversation && (
               <span className="header-time" title={formatFullTime(activeConversation.updated_at)}>
                 更新于 {formatFullTime(activeConversation.updated_at)}
               </span>
+            )}
+            {/* 压缩只作用于当前会话；非 active（含历史未加载完）/ 发送中 / 流式输出中禁用，与后端的状态检查保持一致 */}
+            {activeConversation && (
+              <button
+                className="button small compact-button"
+                disabled={compacting || status !== 'active' || sending || streaming}
+                onClick={() => { void handleCompact() }}
+                title="把较早的消息压缩成摘要，缩短模型看到的上下文（不影响聊天记录）"
+              >
+                {compacting ? '压缩中…' : '压缩上下文'}
+              </button>
             )}
             <button
               className="icon-button"
@@ -197,6 +230,9 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {/* 轻提示：悬浮在顶栏下方，3 秒后自动消失 */}
+        {toast && <div className="toast" role="status">{toast}</div>}
 
         {/* 接口错误横幅：chatError 是当前会话操作的错误，listError 是列表加载的错误 */}
         {(chatError || listError) && (

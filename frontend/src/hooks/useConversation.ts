@@ -4,7 +4,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { chatApi } from '../api/chat'
 import { getErrorMessage, isStatusError } from './useConversations'
-import type { ChatStreamEvent, ChatMessage, Conversation, ConversationStatus } from '../types/chat'
+import type {
+  ChatMessage, ChatStreamEvent, CompactResponse, Conversation, ConversationStatus,
+} from '../types/chat'
 
 // 每次从 history 接口拉取的最大条数，与后端 limit 上限（500）对齐，取 100 兼顾首屏速度与翻页次数
 const HISTORY_LIMIT = 100
@@ -33,10 +35,14 @@ interface UseConversationResult {
   stopGeneration: () => void
   // 正在确认中的工具 id，用于禁用同一张卡片上的按钮并显示「执行中…」
   confirmingToolId: string | null
+  // 压缩请求进行中，顶栏按钮据此禁用并切换文案
+  compacting: boolean
   error: string | null
   loadOlder: () => Promise<void>
   sendMessage: (text: string) => Promise<boolean>
   confirmTool: (toolCallId: string, confirm: boolean) => Promise<void>
+  // 压缩当前会话上下文，返回是否执行了压缩以及后端给的原因（供调用方展示提示）
+  compact: () => Promise<CompactResponse | null>
   clearError: () => void
 }
 
@@ -78,6 +84,8 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
   const [streamingIndex, setStreamingIndex] = useState<number | null>(null)
   const [confirmingToolId, setConfirmingToolId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // 压缩请求进行中：按钮据此禁用并显示「压缩中…」
+  const [compacting, setCompacting] = useState(false)
 
   // ---- ref 镜像：给异步回调读取「最新值」，且修改不会触发渲染 ----
   // 回调里如果直接依赖 state，闭包会捕获旧值；用 ref 可以在 useCallback 依赖不变的情况下读到最新状态
@@ -360,6 +368,26 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
     abortRef.current?.abort()
   }, [])
 
+  // 手动压缩当前会话的上下文。
+  // 返回 CompactResponse 让调用方决定提示文案；接口报错（如会话非 active）时写入 error 并返回 null
+  const compact = useCallback(async (): Promise<CompactResponse | null> => {
+    const target = conversationRef.current
+    // 发送中 / 流式输出中不允许压缩：后端会拒绝非 active 状态，前端提前拦住避免无效请求
+    if (!target || sendingRef.current) {
+      return null
+    }
+    setCompacting(true)
+    setError(null)
+    try {
+      return await chatApi.compactConversation(target.id)
+    } catch (e) {
+      setError(getErrorMessage(e))
+      return null
+    } finally {
+      setCompacting(false)
+    }
+  }, [])
+
   // 切换会话或组件卸载时，中止进行中的流，避免旧会话的事件写进新会话的消息列表
   useEffect(() => () => {
     abortRef.current?.abort()
@@ -370,7 +398,7 @@ export function useConversation({ conversation, onMessagesChanged }: UseConversa
   return {
     messages, status, loadingHistory, loadingMore, hasMoreHistory,
     // streaming 由 streamingIndex 推导：只要有一条 AI 消息正在输出，就视为流式进行中
-    sending, streaming: streamingIndex !== null, streamingIndex, confirmingToolId, error,
-    loadOlder, sendMessage, stopGeneration, confirmTool, clearError,
+    sending, streaming: streamingIndex !== null, streamingIndex, confirmingToolId, compacting, error,
+    loadOlder, sendMessage, stopGeneration, confirmTool, compact, clearError,
   }
 }
